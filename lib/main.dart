@@ -6,10 +6,12 @@ import 'package:hive_flutter/hive_flutter.dart'; // 👈 for web-safe init
 import 'package:path_provider/path_provider.dart'; // desktop/mobile only
 
 import 'package:rcspos/localdb/customersqlitehelper.dart';
+import 'package:rcspos/localdb/localshopsqlitehelper.dart';
 import 'package:rcspos/localdb/orders_sqlite_helper.dart';
 import 'package:rcspos/localdb/posconfigsqlitehelper.dart';
 import 'package:rcspos/localdb/product_sqlite_helper.dart';
 import 'package:rcspos/localdb/purchaseDbHelper.dart';
+import 'package:rcspos/screens/localshopprice.dart';
 
 import 'package:rcspos/screens/loginpage.dart';
 import 'package:rcspos/screens/home.dart';
@@ -20,10 +22,19 @@ void main() async {
   WidgetsFlutterBinding.ensureInitialized();
    await OrderSQLiteHelper().init();
    await Customersqlitehelper.instance.init();
-   
+    final dbHelper = PurchaseDBHelper();
+  final path = await dbHelper.getDbPath();
+    final localpricedbpath = await LocalShopPriceSQLiteHelper();
+  // final localpricedbpath = await LocalShopPriceSQLiteHelper().getDbPath();
+  debugPrint("🗂 Purchase Database Path: $path");
+  debugPrint("🗂 localprice db Path: $localpricedbpath");
+ 
+  // await localpricedbpath.deleteLocalPricesDb();
   //  await ProductSQLiteHelper().clearProducts();
 //  await posConfigSQLiteHelper.instance.deleteDatabaseFile();
 // await posConfigSQLiteHelper.instance.database;
+  final dbpath =await posConfigSQLiteHelper.instance.getDatabasePath();
+  debugPrint('posconfig dbpath: $dbpath');
   //  await Customersqlitehelper.instance.clearCustomersTable();
 
 

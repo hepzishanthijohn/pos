@@ -13,6 +13,13 @@ import 'package:rcspos/localdb/customersqlitehelper.dart';
 import 'package:rcspos/screens/customerpage.dart';
 import 'package:rcspos/utils/urls.dart'; // Ensure this path is correct
 
+import 'dart:convert';
+import 'dart:io';
+import 'package:flutter/material.dart';
+import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:hive/hive.dart';
+import 'package:http/http.dart' as http;
+
 class CreateCustomerPage extends StatefulWidget {
   const CreateCustomerPage({super.key});
 
@@ -22,8 +29,6 @@ class CreateCustomerPage extends StatefulWidget {
 
 class _CreateCustomerPageState extends State<CreateCustomerPage> {
   late final Customersqlitehelper customerHelper;
-  // No need for _customerDB if customerHelper is the instance
-  // final _customerDB = Customersqlitehelper.instance; // Keep this if you prefer, but customerHelper is the same
 
   final _formKey = GlobalKey<FormState>();
   final nameController = TextEditingController();
@@ -33,17 +38,13 @@ class _CreateCustomerPageState extends State<CreateCustomerPage> {
   final street2Controller = TextEditingController();
   final cityController = TextEditingController();
   final zipController = TextEditingController();
-  final vatController = TextEditingController(); // For GSTIN
-  bool isLoading = false;
-  // New controllers for credit request
+  final vatController = TextEditingController();
   final creditDaysController = TextEditingController();
   final creditAmountController = TextEditingController();
   final reasonController = TextEditingController();
 
   String _selectedType = 'person';
   bool _createCreditRequest = false;
-  bool _isSaving = false;
-
   List<Map<String, String>> tamilNaduDistricts = [
     {'district': 'Ariyalur', 'state': 'Tamil Nadu'},
     {'district': 'Chengalpattu', 'state': 'Tamil Nadu'},
@@ -90,17 +91,12 @@ class _CreateCustomerPageState extends State<CreateCustomerPage> {
   final TextEditingController districtController = TextEditingController();
   final TextEditingController pincodeController = TextEditingController();
 
- 
-
-@override
-void initState() {
-  super.initState();
-
-  customerHelper = Customersqlitehelper.instance;
-   
-_syncUnsyncedCustomers();
-}
-
+  @override
+  void initState() {
+    super.initState();
+    customerHelper = Customersqlitehelper.instance;
+    initializeSession();
+  }
 
   @override
   void dispose() {
@@ -111,15 +107,176 @@ _syncUnsyncedCustomers();
     street2Controller.dispose();
     cityController.dispose();
     zipController.dispose();
-    vatController.dispose(); // Dispose GST controller
+    vatController.dispose();
     creditDaysController.dispose();
     creditAmountController.dispose();
     reasonController.dispose();
     super.dispose();
   }
 
+  Future<void> initializeSession() async {
+    final box = await Hive.openBox('login');
+    final rawSession = box.get('session_id');
 
-  Future<bool> _createCustomer(Map<String, dynamic> customerData) async {
+    if (rawSession == null || (rawSession as String).trim().isEmpty) {
+      debugPrint("❌ No session ID available for posting order.");
+      return;
+    }
+
+    final sessionId = rawSession.startsWith('session_id=')
+        ? rawSession
+        : 'session_id=$rawSession';
+
+    debugPrint("✅ Session ID: $sessionId");
+
+    syncUnsyncedCustomers();
+    listenToConnectivityChanges();
+  }
+
+  void listenToConnectivityChanges() {
+    Connectivity().onConnectivityChanged.listen((result) {
+      if (result != ConnectivityResult.none) {
+        syncUnsyncedCustomers();
+      }
+    });
+  }
+
+  Future<void> syncUnsyncedCustomers() async {
+
+    final unsyncedCustomers = customerHelper.fetchUnsyncedCustomers();
+
+    final box = await Hive.openBox('login');
+    final rawSession = box.get('session_id');
+
+    if (rawSession == null || (rawSession as String).trim().isEmpty) {
+      debugPrint("❌ No session ID available for posting order.");
+      return;
+    }
+
+    final sessionId = rawSession.startsWith('session_id=')
+        ? rawSession
+        : 'session_id=$rawSession';
+
+    // print("🟡 Unsynced Customers:");
+    for (var customer in unsyncedCustomers) {
+      print(customer);
+    }
+
+    for (var customer in unsyncedCustomers) {
+      try {
+        final response = await http.post(
+          Uri.parse('$baseurl/mobile/create_customers'),
+          headers: {
+            'Content-Type': 'application/json',
+            'Accept': 'application/json',
+            HttpHeaders.cookieHeader: sessionId,
+          },
+          body: jsonEncode({'params': customer}),
+        );
+
+        if (response.statusCode == 200) {
+          final localId = customer['id'];
+          final remoteId = customer['remote_id'];
+
+          if (localId != null && localId is int) {
+            await customerHelper.markCustomerAsSynced(localId, remoteId is int ? remoteId : null);
+            print("✅ Customer $localId synced");
+          } else {
+            print("⚠️ Skipping sync update — invalid localId: $localId");
+          }
+        } else {
+          print("❌ Failed to sync customer ${customer['remote_id']}: ${response.statusCode} - ${response.body}");
+        }
+      } catch (e, stack) {
+        print("❌ Exception syncing customer ${customer['remote_id']}: $e\n$stack");
+      }
+    }
+  }
+
+  Future<bool> isOnline() async {
+    var connectivityResult = await Connectivity().checkConnectivity();
+    return connectivityResult != ConnectivityResult.none;
+  }
+
+  Future<bool> postCustomerToServer(Map<String, dynamic> customer) async {
+    final url = '$baseurl/mobile/create_customers';
+
+    try {
+      final box = await Hive.openBox('login');
+      final rawSession = box.get('session_id');
+      if (rawSession == null || (rawSession as String).trim().isEmpty) {
+        debugPrint("❌ No session ID available for posting customer.");
+        return false;
+      }
+      final sessionId = rawSession.startsWith('session_id=')
+          ? rawSession
+          : 'session_id=$rawSession';
+    String fullAddress = [
+      contactAddressController.text.trim(),
+      street2Controller.text.trim(),
+      cityController.text.trim(),
+      zipController.text.trim()
+    ].where((part) => part.isNotEmpty).join(', ');
+
+   final customerData = {
+  'name': nameController.text.trim(),
+  'phone': phoneController.text.trim(), // Keep as string
+  'email': emailController.text.trim().isNotEmpty ? emailController.text.trim() : null,
+  'company_type': _selectedType,
+  'contact_address': fullAddress,
+  if (_selectedType == 'company' && vatController.text.trim().isNotEmpty)
+    'gst_number': vatController.text.trim(),
+  if (_createCreditRequest) ...{
+    'create_credit_request': true,
+    'req_credit_days': creditDaysController.text.trim(),
+    'req_credit_amount': creditAmountController.text.trim(),
+    'reason': reasonController.text.trim(),
+  }
+};
+
+final response = await http.post(
+  Uri.parse('$baseurl/mobile/create_customers'),
+  headers: {
+    HttpHeaders.cookieHeader: sessionId,
+    HttpHeaders.contentTypeHeader: 'application/json',
+  },
+  body: jsonEncode(customerData), // ✅ send object, not list
+);
+
+
+      if (response.statusCode == 200) {
+        final responseData = jsonDecode(response.body);
+        print('responseData: ${responseData}');
+        print('CustomerData: ${jsonEncode(customerData)}');
+        
+        // Handle both array and object responses
+        if (responseData is List && responseData.isNotEmpty) {
+          final firstItem = responseData[0];
+          if (firstItem['status'] == 'success') {
+            print('✅ Customer posted successfully: ${response.body}');
+            return true;
+          } else {
+            print('❌ Odoo Error: ${response.body}');
+            return false;
+          }
+        } else if (responseData['status'] == 'success') {
+          print('✅ Customer posted successfully: ${response.body}');
+          return true;
+        } else {
+          print('❌ Odoo Error: ${response.body}');
+          return false;
+        }
+      } else {
+        print('❌ HTTP Error ${response.statusCode}: ${response.body}');
+        return false;
+      }
+    } catch (e, stack) {
+      print('❌ Exception posting customer: $e\n$stack');
+      return false;
+    }
+  }
+
+  Future<bool> storeCustomerLocally(Map<String, dynamic> customerData, {bool synced = false}) async {
     try {
       final localId = await customerHelper.insertLocalCustomer(customerData);
       debugPrint('✅ Customer created locally with ID: $localId');
@@ -129,179 +286,154 @@ _syncUnsyncedCustomers();
       return false;
     }
   }
-Future<void> _syncUnsyncedCustomers() async {
-  final unsyncedCustomers = customerHelper.fetchUnsyncedCustomers();
 
-  if (unsyncedCustomers.isEmpty) {
-    debugPrint('No unsynced customers to upload.');
-    return;
-  }
-
-  final List<Map<String, dynamic>> payload = unsyncedCustomers.map((customer) {
-    final customerData = Map<String, dynamic>.from(customer);
-    customerData.remove('id');
-    if (customerData['phone'] is String && customerData['phone'].isNotEmpty) {
-      try {
-        customerData['phone'] = int.parse(customerData['phone']);
-      } catch (e) {
-        debugPrint('Error parsing phone number for customer: ${customerData['name']}');
-      }
+  void _onCreatePressed() async {
+    if (!_formKey.currentState!.validate()) {
+      Scrollable.ensureVisible(
+        _formKey.currentContext!,
+        duration: const Duration(milliseconds: 300),
+        curve: Curves.easeIn,
+        alignment: 0.5,
+      );
+      return;
     }
-    return customerData;
-  }).toList();
-  
-  debugPrint('Payload being sent to server: ${jsonEncode(payload)}');
 
-  final box = await Hive.openBox('login');
-  final sessionId = box.get('session_id');
-  if (sessionId == null) {
-    debugPrint('❌ No session ID available for syncing customers.');
-    return;
-  }
+    final name = nameController.text.trim();
 
-  try {
-    final response = await http.post(
-      Uri.parse('$baseurl/mobile/create_customers'),
-      headers: {
-        HttpHeaders.cookieHeader: sessionId,
-        HttpHeaders.contentTypeHeader: 'application/json',
-      },
-      body: jsonEncode(payload),
-    );
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        contentPadding: const EdgeInsets.fromLTRB(24, 20, 24, 10),
+        title: Column(
+          children: const [
+            Icon(Icons.help_outline, size: 48, color: Color(0xFF018B52)),
+            SizedBox(height: 10),
+            Text(
+              'Confirmation',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontFamily: 'Arial',
+                fontWeight: FontWeight.bold,
+                fontSize: 20,
+                color: Color(0xFF018B52),
+              ),
+            ),
+          ],
+        ),
+        content: Text(
+          'Are you sure you want to create Customer "$name"?',
+          textAlign: TextAlign.center,
+          style: const TextStyle(fontFamily: 'Arial', fontSize: 16),
+        ),
+        actionsAlignment: MainAxisAlignment.center,
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            style: TextButton.styleFrom(
+              foregroundColor: Colors.grey[700],
+              textStyle: const TextStyle(fontFamily: 'Arial', fontSize: 16),
+            ),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton.icon(
+            icon: const Icon(Icons.check_circle_outline),
+            label: const Text('Yes, Create'),
+            onPressed: () async {
+              Navigator.pop(ctx);
 
-    debugPrint('Server responded with Status Code: ${response.statusCode}');
-    debugPrint('Server Response Body: ${response.body}');
+              final customerData = {
+                'name': nameController.text.trim(),
+                'phone': phoneController.text.trim(),
+                'email': emailController.text.trim().isNotEmpty ? emailController.text.trim() : null,
+                'company_type': _selectedType,
+                'contact_address': [
+                  contactAddressController.text.trim(),
+                  street2Controller.text.trim(),
+                  cityController.text.trim(),
+                  zipController.text.trim()
+                ].where((part) => part.isNotEmpty).join(', '),
+                if (_selectedType == 'company' && vatController.text.trim().isNotEmpty)
+                  'gst_number': vatController.text.trim(),
+                if (_createCreditRequest) ...{
+                  'create_credit_request': 'true',
+                  'req_credit_days': creditDaysController.text.trim(),
+                  'req_credit_amount': creditAmountController.text.trim(),
+                  'reason': reasonController.text.trim(),
+                }
+              };
 
-    if (response.statusCode == 200) {
-      final List<dynamic> responseJson = json.decode(response.body);
+              final online = await isOnline();
+              bool posted = false;
 
-      if (responseJson.isNotEmpty && responseJson.first is Map && responseJson.first.containsKey('id')) {
-        debugPrint('✅ All unsynced customers synced successfully.');
-        for (final customerResponse in responseJson) {
-          final int? localId = customerResponse['local_id'];
-          final int? remoteId = customerResponse['id'];
+              if (online) {
+                posted = await postCustomerToServer(customerData);
+              }
 
-          if (localId != null && remoteId != null) {
-            await customerHelper.markCustomerAsSynced(localId, remoteId);
-          }
-        }
-      } else {
-        debugPrint('❌ Sync failed despite 200 OK. Server response was invalid.');
-      }
-    } else {
-      final responseBody = json.decode(response.body);
-      final errorMessage = responseBody['error']['message'] ?? 'Unknown server error.';
-      debugPrint('❌ Failed to sync customers. Status code: ${response.statusCode}');
-      debugPrint('Server Error: $errorMessage');
-    }
-  } catch (e) {
-    debugPrint('❌ Error during bulk customer sync: $e');
-  }
-}
+              await storeCustomerLocally(customerData, synced: posted);
 
-void _onCreatePressed() async {
-  if (!_formKey.currentState!.validate()) {
-    Scrollable.ensureVisible(
-      _formKey.currentContext!,
-      duration: const Duration(milliseconds: 300),
-      curve: Curves.easeIn,
-      alignment: 0.5,
-    );
-    return;
-  }
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(
+                    posted
+                        ? "✅ Customer posted to server and saved locally"
+                        : "📴 Offline: Customer saved locally",
+                  ),
+                ),
+              );
 
-  final name = nameController.text.trim();
-
-  final confirmed = await showDialog<bool>(
-    context: context,
-    builder: (ctx) => AlertDialog(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      contentPadding: const EdgeInsets.fromLTRB(24, 20, 24, 10),
-      title: Column(
-        children: const [
-          Icon(Icons.help_outline, size: 48, color: Color(0xFF018B52)),
-          SizedBox(height: 10),
-          Text(
-            'Confirmation',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontFamily: 'Arial',
-              fontWeight: FontWeight.bold,
-              fontSize: 20,
-              color: Color(0xFF018B52),
+              Navigator.pop(context, true);
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF018B52),
+              foregroundColor: Colors.white,
+              textStyle: const TextStyle(fontFamily: 'Arial', fontWeight: FontWeight.bold),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
             ),
           ),
         ],
       ),
-      content: Text(
-        'Are you sure you want to create Customer "$name"?',
-        textAlign: TextAlign.center,
-        style: const TextStyle(fontFamily: 'Arial', fontSize: 16),
-      ),
-      actionsAlignment: MainAxisAlignment.center,
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(ctx, false),
-          style: TextButton.styleFrom(
-            foregroundColor: Colors.grey[700],
-            textStyle: const TextStyle(fontFamily: 'Arial', fontSize: 16),
-          ),
-          child: const Text('Cancel'),
-        ),
-        ElevatedButton.icon(
-          icon: const Icon(Icons.check_circle_outline),
-          label: const Text('Yes, Create'),
-          onPressed: () => Navigator.pop(ctx, true),
-          style: ElevatedButton.styleFrom(
-            backgroundColor: const Color(0xFF018B52),
-            foregroundColor: Colors.white,
-            textStyle: const TextStyle(fontFamily: 'Arial', fontWeight: FontWeight.bold),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-          ),
-        ),
-      ],
-    ),
-  );
+    );
 
-  if (confirmed != true) return;
+    if (confirmed != true) return;
 
-  String fullAddress = [
-    contactAddressController.text.trim(),
-    street2Controller.text.trim(),
-    cityController.text.trim(),
-    zipController.text.trim()
-  ].where((part) => part.isNotEmpty).join(', ');
+    String fullAddress = [
+      contactAddressController.text.trim(),
+      street2Controller.text.trim(),
+      cityController.text.trim(),
+      zipController.text.trim()
+    ].where((part) => part.isNotEmpty).join(', ');
 
-  final newCustomerData = {
-    'name': name.trim(),
-    'phone': phoneController.text.trim().toString(),
-    'email': emailController.text.trim().isNotEmpty ? emailController.text.trim() : null,
-    'company_type': _selectedType,
-    'contact_address': fullAddress,
-    if (_selectedType == 'company' && vatController.text.trim().isNotEmpty)
-      'gst_number': vatController.text.trim(),
+    final customerData = {
+      'name': name.trim(),
+      'phone': phoneController.text.trim().toString(),
+      'email': emailController.text.trim().isNotEmpty ? emailController.text.trim() : null,
+      'company_type': _selectedType,
+      'contact_address': fullAddress,
+      if (_selectedType == 'company' && vatController.text.trim().isNotEmpty)
+        'gst_number': vatController.text.trim(),
+      if (_createCreditRequest) ...{
+        'create_credit_request': 'true',
+        'req_credit_days': creditDaysController.text.trim(),
+        'req_credit_amount': creditAmountController.text.trim(),
+        'reason': reasonController.text.trim(),
+      }
+    };
 
-    if (_createCreditRequest) ...{
-      'create_credit_request': 'true',
-      'req_credit_days': creditDaysController.text.trim(),
-      'req_credit_amount': creditAmountController.text.trim(),
-      'reason': reasonController.text.trim(),
+    debugPrint('Attempting to create customer locally with: $customerData');
+
+    final localSuccess = await storeCustomerLocally(customerData);
+
+    if (localSuccess) {
+      final connectivityResult = await Connectivity().checkConnectivity();
+
+      if (connectivityResult != ConnectivityResult.none) {
+        debugPrint('Device is online. Attempting to sync all unsynced customers.');
+        await syncUnsyncedCustomers();
+        await postCustomerToServer(customerData);
+      }
     }
-  };
-  debugPrint('Attempting to create customer locally with: $newCustomerData');
-
-  final localSuccess = await _createCustomer(newCustomerData);
-
- if (localSuccess) {
-    // debugPrint('✅ Customer created locally with ID: $localId');
-    final connectivityResult = await (Connectivity().checkConnectivity());
-
-    // Call the bulk sync function instead of a single sync.
-    if (connectivityResult.isNotEmpty && !connectivityResult.contains(ConnectivityResult.none)) {
-      debugPrint('Device is online. Attempting to sync all unsynced customers.');
-      await _syncUnsyncedCustomers();
-    }
-  }
+  
 
   showDialog(
     context: context,

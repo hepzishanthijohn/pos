@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart'; // For FilteringTextInputFormatter
 import 'package:intl/intl.dart';
 import 'package:rcspos/localdb/posconfigsqlitehelper.dart';
+import 'package:rcspos/screens/home.dart';
 
 
 class OpenSessionDialog extends StatefulWidget {
@@ -42,19 +43,35 @@ class _OpenSessionDialogState extends State<OpenSessionDialog> {
     super.dispose();
   }
 
-  Future<void> _submitOpeningSession() async {
-    final double openingCash = double.tryParse(_openingCashController.text) ?? 0.0;
-    final String openingNotes = _openingNotesController.text;
+Future<void> _submitOpeningSession() async {
 
-    print("Opening Session Details:");
-    print("Opening Cash: ${_currencyFormat.format(openingCash)}");
-    print("Opening Notes: $openingNotes");
+  final double openingCash = double.tryParse(_openingCashController.text) ?? 0.0;
+  final String openingNotes = _openingNotesController.text;
 
-    await posConfigSQLiteHelper.instance.updateSessionState(widget.posId, 1);
+  print("Opening Session Details:");
+  print("Opening Cash: ${_currencyFormat.format(openingCash)}");
+  print("Opening Notes: $openingNotes");
 
-    Navigator.of(context).pop(true); 
-  }
+  await posConfigSQLiteHelper.instance.openNewSessionLocally(widget.posId);
+  print("✅ Local session opened for POS ID: ${widget.posId}");
+  final updatedConfig = await posConfigSQLiteHelper.instance.getConfigById(widget.posId);
+  final sessionId = updatedConfig?['session_id'] as String?;
+  final shopCode = updatedConfig?['shop_code']?.toString() ?? 'SHOP';
 
+  if (!mounted) return;
+  Navigator.pushReplacement(
+    context,
+    MaterialPageRoute(
+      builder: (context) => HomePage(
+        shopSessionId: sessionId,
+        shopCode: shopCode,
+        posConfig: updatedConfig ?? {},
+        posId: widget.posId,
+        sessionState: true, // The session is now open
+      ),
+    ),
+  );
+}
   @override
   Widget build(BuildContext context) {
     final screenWidth = MediaQuery.of(context).size.width;

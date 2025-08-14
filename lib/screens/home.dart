@@ -13,6 +13,7 @@ import 'package:rcspos/localdb/product_sqlite_helper.dart';
 import 'package:rcspos/screens/cartpage.dart';
 import 'package:rcspos/screens/closeSession.dart';
 import 'package:rcspos/screens/customerpage.dart';
+import 'package:rcspos/screens/localshopprice.dart';
 import 'package:rcspos/screens/orderslistpage.dart';
 import 'package:rcspos/screens/posconfigpage.dart';
 import 'dart:async';
@@ -26,15 +27,18 @@ class HomePage extends StatefulWidget {
   final String? categoryName;
   final int? categoryId;
   final String? shopCode;
+  final String? shopSessionId;
   final bool sessionState; 
-  final int posId; // Add POS ID to identify the specific POS config
-  
+  final int posId; 
+  final String? sessionId;
 
   const HomePage({
     Key? key,
     required this.posConfig,
     this.categoryName,
     this.shopCode,
+    this.sessionId,
+    this.shopSessionId,
     this.productId,
     this.categoryId,
     required this.posId, // Required POS ID for the specific POS config
@@ -76,7 +80,7 @@ class _HomePageState extends State<HomePage> {
   void initState() {
     super.initState();
 
-
+ print('shop session id: ${widget.shopSessionId}');
 
     _customerName = widget.categoryName ?? '';
     _customerPhone = '';
@@ -87,9 +91,11 @@ class _HomePageState extends State<HomePage> {
     });
   }
 
+
+
 Future <void> syncWithServer() async {
   final productHelper = ProductSQLiteHelper();
- await ProductSQLiteHelper().updateStockAfterOrder(cart);
+//  await ProductSQLiteHelper().updateStockAfterOrder(cart);
 
 
 
@@ -221,6 +227,7 @@ Future<void> _onItemTapped(int index) async {
       context,
       MaterialPageRoute(
         builder: (_) => CartPage(
+          shopSessionId: widget.shopSessionId ?? '',
           shopCode: widget.shopCode ?? widget.posConfig['shop_code'],
           productId: widget.productId ?? 0,
           posId: widget.posId,
@@ -361,6 +368,7 @@ appBar: PreferredSize(
                         context,
                         MaterialPageRoute(
                           builder: (_) => CartPage(
+                            shopSessionId: widget.shopSessionId ?? '',
                             shopCode: widget.shopCode ?? '',
                             productId: widget.productId ?? 0,
                             posId: widget.posId,
@@ -422,37 +430,50 @@ appBar: PreferredSize(
             const SizedBox(width: 9),
 
             // More Options
-            PopupMenuButton<String>(
-              
-              icon: const Icon(Icons.more_vert, color: Colors.white),
-              onSelected: (value) async {
-                if (value == 'close') {
-                  final result = await showDialog(
-                    
-                    context: context,
-                    builder: (context) => CloseSessionDialog(
-                      posId: widget.posId,
-                      sessionState: widget.sessionState,
-                    ),
-                  );
-                  if (result == true) {
-                    Navigator.pushReplacement(
-                      context,
-                      MaterialPageRoute(
-                          builder: (context) => const POSConfigPage(
-                                                    )),
-                    );
-                  }
-                }
-              },
-              itemBuilder: (context) => const [
-                PopupMenuItem(
-                  value: 'close',
-                  child: Text('Close Session'),
-                ),
-              ],
-            ),
-            // Add other icons here as needed
+PopupMenuButton<String>(
+  icon: const Icon(Icons.more_vert, color: Colors.white),
+  onSelected: (value) async {
+    if (value == 'close') {
+      final result = await showDialog<bool>(
+        context: context,
+        builder: (context) => CloseSessionDialog(
+          sessionId: widget.sessionId ?? '',
+          posId: widget.posId,
+          sessionState: widget.sessionState,
+        ),
+      );
+
+      if (result == true) {
+        Navigator.pushReplacement(
+          context,
+          MaterialPageRoute(builder: (context) => const POSConfigPage()),
+        );
+      }
+    } else if (value == 'set_local_price') {
+      // Handle the new option here
+      // This is where you would navigate to a price management screen
+     Navigator.push(
+  context,
+  MaterialPageRoute(
+    builder: (context) => LocalShopPricePage(
+      posId: widget.posId, // ✅ Correctly pass HomePage's posId
+    ),
+  ),
+);
+
+    }
+  },
+  itemBuilder: (context) => const [
+    PopupMenuItem(
+      value: 'close',
+      child: Text('Close Session'),
+    ),
+    PopupMenuItem(
+      value: 'set_local_price',
+      child: Text('Set Local Price'),
+    ),
+  ],
+)          // Add other icons here as needed
           ],
         ),
       ),
@@ -492,6 +513,7 @@ body: Container(
         Expanded(
           flex: 5,
           child: CartPage(
+            shopSessionId: widget.shopSessionId ?? '',
             shopCode: widget.shopCode ??'',
             productId: widget.productId ?? 0,
             posId: widget.posId,

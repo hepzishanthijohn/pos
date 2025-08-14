@@ -1,6 +1,11 @@
+import 'dart:convert';
+import 'dart:io';
 import 'dart:async';
+import 'package:http/http.dart' as http;
 import 'package:flutter/material.dart';
-import 'package:rcspos/localdb/product_sqlite_helper.dart'; // Ensure this path is correct
+import 'package:hive_flutter/adapters.dart';
+import 'package:rcspos/localdb/product_sqlite_helper.dart';
+import 'package:rcspos/utils/urls.dart'; // Ensure this path is correct
 
 class Productstablepage extends StatefulWidget {
   final Function(Map<String, dynamic>)? onAddToCart;
@@ -57,7 +62,7 @@ class _ProductstablepageState extends State<Productstablepage> {
 
     // Set initial filter label based on parent prop
     _updateFilterLabel(_currentShowOnlyInStock);
-
+  syncWithServer();
     _initializeData();
   }
 
@@ -130,6 +135,36 @@ class _ProductstablepageState extends State<Productstablepage> {
       });
     }
   }
+Future<void> syncWithServer() async {
+  final box = await Hive.openBox('login');
+  final sessionId = box.get('session_id') ?? '';
+  if (sessionId.isEmpty) return;
+
+  final url = '${baseurl}api/product.template?query={id,display_name,taxes_id{id,name},default_code,pos_categ_ids{id,name},list_price,qty_available}';
+
+  try {
+    final response = await http.get(
+      Uri.parse(url),
+      headers: {
+        HttpHeaders.cookieHeader: sessionId.startsWith('session_id=') ? sessionId : 'session_id=$sessionId',
+        HttpHeaders.contentTypeHeader: 'application/json',
+      },
+    );
+
+    if (response.statusCode == 200) {
+      final List data = jsonDecode(response.body)['result'];
+      final productDb = ProductSQLiteHelper();
+      // await ProductSQLiteHelper().updateStockAfterOrder(cart);
+      // print(response.body);
+      // print("✅ Sync successful, updating local DB with ${data.length} products");
+      // print(productDb.debugPrintAllProducts());
+      
+      await productDb.insertProducts(List<Map<String, dynamic>>.from(data)); // Update local
+    }
+  } catch (e) {
+    print("❌ Sync failed: $e");
+  }
+}
 
   // Central method to apply all filters, then sort, then paginate
   void _applyAllFiltersSortAndPaginate() {
@@ -330,7 +365,7 @@ void _showError(String message) {
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Text(
-                    widget.categoryName ?? 'Products',
+                    'Products',
                     style: TextStyle(
                       color: Colors.white,
                       fontSize: isCompact ? 18 : 22,

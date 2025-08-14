@@ -11,11 +11,12 @@ import 'package:rcspos/screens/posconfigpage.dart'; // Import POSConfigPage
 class CloseSessionDialog extends StatefulWidget {
 final bool sessionState; 
   final int posId; // Add POS ID to identify the specific POS config
-
+  final String sessionId; 
 
   const CloseSessionDialog({
     super.key,
     required this.sessionState,
+    required this.sessionId,
     required this.posId, // Add POS ID to identify the specific POS config
   });
 
@@ -96,10 +97,6 @@ void _submitSessionClose() async {
   // Update session state to 0 (closed) for this posId
   await posConfigSQLiteHelper.instance.updateSessionState(widget.posId, 0);
 
-  // Optionally, update last closing cash and date (add this method in your SQLite helper if needed)
-  // await POSConfigSQLiteHelper.instance.updateClosingCashAndDate(widget.posId, finalCountedCash, DateTime.now());
-
-  // Close the dialog and return true to indicate success
   Navigator.of(context).pop(true);
 }
 

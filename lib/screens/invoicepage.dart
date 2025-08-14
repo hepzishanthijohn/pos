@@ -22,6 +22,7 @@ class InvoicePage extends StatefulWidget {
   final double paidBank;
   final double sgstAmount;
   final double cgstAmount;
+  final String shopSessionId;
   final double totalTaxAmount;
   final String paymentMode;
   final String customerName;
@@ -38,6 +39,7 @@ class InvoicePage extends StatefulWidget {
     required this.productId,
     required this.paidCash,
     required this.paidCard,
+    required this.shopSessionId,
     required this.paidBank,
     required this.sgstAmount,
      required this.cgstAmount,
@@ -64,6 +66,7 @@ class _InvoicePageState extends State<InvoicePage> {
 @override
 void initState() {
   super.initState();
+  print("ORDER ID: ${widget.orderId}");
   initializeSession(); // async logic goes here
 }
 
@@ -98,8 +101,70 @@ void listenToConnectivityChanges() {
 
   });
 }
+Future<Map<int, String>> fetchProductLotMap() async {
+  // Open Hive box & get stored session ID
+  final box = await Hive.openBox('login');
+  final rawSession = box.get('session_id');
 
+  // If no session, stop early
+  if (rawSession == null) {
+    debugPrint('⚠️ Session not found. Sync with server aborted.');
+    return {};
+  }
 
+  // Ensure we store the correct cookie format
+  final sessionId = rawSession.contains('session_id=')
+      ? rawSession
+      : 'session_id=$rawSession';
+
+  try {
+    // API call with cookie header
+    final response = await http
+        .get(
+          Uri.parse("$baseurl/api/stock.lot?query={product_id,name}"),
+          headers: {
+            HttpHeaders.cookieHeader: sessionId,
+            HttpHeaders.contentTypeHeader: 'application/json',
+          },
+        )
+        .timeout(const Duration(seconds: 15)); // ⏳ Timeout
+
+    if (response.statusCode == 200) {
+      final data = json.decode(response.body);
+
+      // Validate expected structure
+      if (data is! Map || !data.containsKey('result')) {
+        throw Exception("Invalid API response structure");
+      }
+
+      final List result = data['result'];
+      Map<int, String> lotMap = {};
+
+      for (var lot in result) {
+        int? productId = lot['product_id'];
+        String? name = lot['name'];
+
+        if (productId != null && name != null) {
+          // Store first lot per product
+          lotMap.putIfAbsent(productId, () => name);
+        }
+      }
+
+      debugPrint("✅ Lot Map fetched: $lotMap");
+      return lotMap;
+    } else {
+      throw Exception(
+        "Server returned ${response.statusCode}: ${response.reasonPhrase}",
+      );
+    }
+  } catch (e, stackTrace) {
+    debugPrint("❌ Error fetching lot numbers: $e");
+    debugPrint(stackTrace.toString());
+
+    // Return empty map so POS flow still works without crashing
+    return {};
+  }
+}
 
 
 Future<void> syncUnsyncedOrders() async {
@@ -173,71 +238,88 @@ Future<bool> postOrderToServer(Map<String, dynamic> order) async {
     final sessionId = (rawSession as String).startsWith('session_id=')
         ? rawSession
         : 'session_id=${rawSession.toString()}';
-
+   final lotNumberMap = await fetchProductLotMap();
     // Transform the order data as per Odoo API expectations
-    final odooOrder = {
-      "jsonrpc": "2.0",
-      "method": "call",
-      "params": {
-        "model": "pos.order",
-        "method": "create_from_ui",
-        "args": [
-          [
-            {
-              "data": {
-                "name": order['order_id'] ?? "Order ${DateTime.now().millisecondsSinceEpoch}",
-                "amount_total": order['total']?.toDouble() ?? 0.0,
-                "amount_tax": order['total_tax_amount']?.toDouble() ?? 0.0,
-                "amount_paid": (order['paid_cash']?.toDouble() ?? 0.0) +
-                    (order['paid_card']?.toDouble() ?? 0.0) +
-                    (order['paid_bank']?.toDouble() ?? 0.0),
-                "amount_return": 0.0,
-                "sequence_number": "001",
-                "date_order": DateFormat('yyyy-MM-dd HH:mm:ss').format(DateTime.now()),
-                "statement_ids": [
-                  [
-                    0,
-                    0,
-                    {
-                      "amount": (order['paid_cash']?.toDouble() ?? 0.0) +
-                          (order['paid_card']?.toDouble() ?? 0.0) +
-                          (order['paid_bank']?.toDouble() ?? 0.0),
-                      "payment_method_id": _getPaymentMethodId(order['payment_method']),
-                      "name": DateFormat('yyyy-MM-dd HH:mm:ss').format(DateTime.now()),
-                    }
-                  ]
-                ],
-                "partner_id": 3, // Adjust dynamically if needed
-                "session_id": sessionId, // Adjust dynamically if needed
-                "pricelist_id": 1,
-                "pos_session_id": 1,
-                "fiscal_position_id": null,
-                "user_id": 8,
-                "company_id": 1,
-                "lines": order['items']
-                        ?.map((item) => [
-                              0,
-                              0,
-                              {
-                                "product_id": item['id'] ?? 14,
-                                "full_product_name": item['product_name'] ?? "Product",
-                                "qty": item['quantity']?.toDouble() ?? 1.0,
-                                "price_unit": item['unit_price']?.toDouble() ?? 0.0,
-                                "discount": 0.0,
-                                "price_subtotal": item['item_total']?.toDouble() ?? 0.0,
-                                "price_subtotal_incl": item['item_total']?.toDouble() ?? 0.0,
-                              }
-                            ])
-                        .toList() ??
-                    []
-              }
-            }
-          ]
-        ],
-        "kwargs": {"draft": false}
-      },
-      "id": 1,
-    };
+final odooOrder = {
+  "jsonrpc": "2.0",
+  "method": "call",
+  "params": {
+    "model": "pos.order",
+    "method": "create_from_ui",
+    "args": [
+      [
+        {
+            "to_invoice": true,
+       "create_picking": true,
+
+          "data": {
+            "name": widget.orderId,
+            "uid": "abc123xyz",
+            "amount_total": order['total']?.toDouble() ?? 0.0,
+            "amount_tax": order['total_tax_amount']?.toDouble() ?? 0.0,
+            "amount_paid": (order['paid_cash']?.toDouble() ?? 0.0) +
+                (order['paid_card']?.toDouble() ?? 0.0) +
+                (order['paid_bank']?.toDouble() ?? 0.0),
+            "amount_return": 0.0,
+            "sequence_number": order['sequence_number'] ?? "001",
+            "date_order": DateFormat('yyyy-MM-dd HH:mm:ss').format(DateTime.now()),
+            "statement_ids": order['payments']?.map((payment) {
+              return [
+                0,
+                0,
+                {
+                  "journal_id": 1,
+                  "amount": payment['amount']?.toDouble() ?? 0.0,
+                  "payment_method_id": payment['payment_method_id'],
+                  "name": DateFormat('yyyy-MM-dd HH:mm:ss').format(DateTime.now()),
+                }
+              ];
+            }).toList() ?? [], // This logic is more robust for multiple payments
+            "partner_id":  3,
+            "session_id": 4, // THIS IS A KEY FIX
+            "pricelist_id":  1,
+            "pos_session_id": 1, // THIS IS A KEY FIX
+            "to_invoice": false,
+            "user_id": 8,
+            "company_id":  1,
+            "fiscal_position_id":  null,
+            "location_id": 8,
+            "lines": order['items']?.map((item) {
+            String? lotName = lotNumberMap[item['id']];
+              return [
+                0,
+                0,
+                {
+                  "product_id": item['product_id'] ,
+                  "full_product_name": item['product_name'] ?? "Product",
+                  "qty": item['quantity']?.toDouble() ?? 1.0,
+                  "price_unit": item['unit_price']?.toDouble() ?? 0.0,
+                  "discount": 0.0,
+                  "price_subtotal": item['item_total']?.toDouble() ?? 0.0,
+                  "price_subtotal_incl": item['item_total']?.toDouble() ?? 0.0,
+                "pack_lot_ids": (lotName != null && lotName.isNotEmpty)
+          ? [
+              [0, 0, {"lot_name": lotName}]
+            ]
+          : [] 
+                }
+              ];
+            }).toList() ?? []
+          }
+        }
+      ]
+    ],
+    "kwargs": {
+      "context": {
+        "confirm_order": true,
+        "allow_stock_update": true,
+        "disable_cancel_done": true
+      }
+    }
+  },
+  "id": 1,
+};
+    print('Odoo Order Payload: ${jsonEncode(odooOrder)}');
 
     final response = await http.post(
       Uri.parse(url),
@@ -316,6 +398,8 @@ Future<bool> postOrderToServer(Map<String, dynamic> order) async {
 
   await db.insertPurchase(purchaseData, items);
 }
+
+
 void syncPendingOrders() async {
   final online = await isOnline();
   if (!online) return;

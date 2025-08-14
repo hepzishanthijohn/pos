@@ -41,7 +41,7 @@ class _POSConfigPageState extends State<POSConfigPage> {
   String? _errorMessage;
 
   final String apiUrl =
-      '$baseurl/api/pos.config/?query={id,name,shop_addrs,shop_gst_no,shop_phone_no,shop_code,shop_admin_ids{id,name},last_session_closing_date,current_session_state}';
+      '$baseurl/api/pos.config/?query={id,name,shop_addrs,shop_gst_no,shop_phone_no,shop_code,shop_admin_ids{id,name},last_session_closing_date}';
 
   @override
   void initState() {
@@ -288,6 +288,9 @@ Future<void> loadSummaryCounts() async {
     ),
   );
   }
+// file: posconfigpage.dart
+
+// ... rest of the class
 
 Widget _buildProfileView(BuildContext context) {
   final config = _configs.first;
@@ -297,7 +300,7 @@ Widget _buildProfileView(BuildContext context) {
   final double cash = (config['last_session_closing_cash'] ?? 0.0).toDouble();
   final String shopGstNo = (config['shop_gst_no'] ?? 'Not set').toString();
   final String shopPhoneNo = config['shop_phone_no']?.toString() ?? '-';
-   final dynamic adminIds = config['shop_admin_ids'];
+  final dynamic adminIds = config['shop_admin_ids'];
   final String shopOwnerName = (adminIds is List && adminIds.isNotEmpty && adminIds.first is Map)
       ? (adminIds.first as Map)['name']?.toString() ?? 'Unknown'
       : 'Unknown';
@@ -306,137 +309,138 @@ Widget _buildProfileView(BuildContext context) {
   final String date = (rawDate == false || rawDate == null || rawDate.toString() == 'false')
       ? 'N/A'
       : _formatDate(rawDate.toString());
-  final dynamic sessionRaw = config['current_session_state'];
-  final bool sessionState = sessionRaw is bool ? sessionRaw : sessionRaw.toString() == 'true';
 
-  // final bool sessionState = sessionInt == 1;
+  // ✅ CORRECTED: Get the session state from the local configuration list.
+  final localConfig = _configs.isNotEmpty ? _configs.first : null;
+  final int localSessionState = localConfig?['current_session_state'] ?? 0;
+  final bool sessionState = localSessionState == 1;
 
-
-  return  Padding(
-     
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
-      child: Column(
-     
-        children: [
-          // Logo and name/address section
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              // Logo
-              Container(
-                padding: const EdgeInsets.all(0),
-                child: const CircleAvatar(
-                  radius: 50,
-                  backgroundColor: Colors.white,
-                  backgroundImage: AssetImage('assets/rcslogo.png'),
-                ),
+  return Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+    child: Column(
+      children: [
+        // Logo and name/address section
+        Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            // Logo
+            Container(
+              padding: const EdgeInsets.all(0),
+              child: const CircleAvatar(
+                radius: 50,
+                backgroundColor: Colors.white,
+                backgroundImage: AssetImage('assets/rcslogo.png'),
               ),
-              const SizedBox(width: 16),
-              // Name and address
-              Column(
+            ),
+            const SizedBox(width: 16),
+            // Name and address
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  name,
+                  style: const TextStyle(fontSize: 28, fontWeight: FontWeight.bold, letterSpacing: 0.5),
+                ),
+                Text(
+                  address,
+                  style: TextStyle(color: Colors.grey[700], fontSize: 16, fontWeight: FontWeight.w500),
+                ),
+                Text(
+                  'GST No: $shopGstNo',
+                  style: const TextStyle(fontSize: 14, fontFamily: 'Arial'),
+                ),
+                Text(
+                  'Last Closed: $date',
+                  style: const TextStyle(fontSize: 14, fontFamily: 'Arial'),
+                ),
+              ],
+            ),
+          ],
+        ),
+        const SizedBox(height: 16),
+        Divider(color: Colors.grey.shade300, thickness: 1.2, height: 1),
+        const SizedBox(height: 12),
+        // POS Info section
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceAround,
+          children: [
+            _infoRow(Icons.phone, 'Phone', shopPhoneNo),
+            _infoRow(Icons.person, 'Owner', shopOwnerName),
+            _infoRow(Icons.monetization_on, 'Closing Cash', '₹${cash.toStringAsFixed(2)}'),
+          ],
+        ),
+        const SizedBox(height: 12),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              flex: 3,
+              child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    name,
-                    style: const TextStyle(fontSize: 28, fontWeight: FontWeight.bold, letterSpacing: 0.5),
-                  ),
-                  Text(
-                    address,
-                    style: TextStyle(color: Colors.grey[700], fontSize: 16, fontWeight: FontWeight.w500),
-                  ),
-                    Text(
-                'GST No: $shopGstNo',
-                style: const TextStyle(fontSize: 14, fontFamily: 'Arial'),
-              ),
-              Text(
-                'Last Closed: $date',
-                style: const TextStyle(fontSize: 14, fontFamily: 'Arial'),
-              ),
+                  _buildOrderLine(context, "Total Products", totalProducts, null),
+                  _buildOrderLine(context, "Total Customers With Credit", totalCreditCustomers, null),
+                  _buildOrderLine(context, "Total Sales Today", totalSalesCount, null),
                 ],
               ),
-            
-            ],
-          ),
-          const SizedBox(height: 16), // A consistent space below the logo/text
-          Divider(color: Colors.grey.shade300, thickness: 1.2, height: 1),
-          const SizedBox(height: 12), // A consistent space below the divider
-          // POS Info section
-       
-  // POS Info section
-Row(
-  mainAxisAlignment: MainAxisAlignment.spaceAround,
-  children: [
-    _infoRow(Icons.phone, 'Phone', shopPhoneNo),
-    _infoRow(Icons.person, 'Owner', shopOwnerName),
-    _infoRow(Icons.monetization_on, 'Closing Cash', '₹${cash.toStringAsFixed(2)}'),
-  ],
-),
-const SizedBox(height: 12),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // ORDER SUMMARY
-              Expanded(
-                flex: 3,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                  
-_buildOrderLine(context, "Total Products", totalProducts, null),
-_buildOrderLine(context, "Total Customers With Credit", totalCreditCustomers, null),
-_buildOrderLine(context, "Total Sales Today", totalSalesCount, null),
-              
-                   
-                  ],
-                ),
-              ),
-
-              // TOTAL PRODUCTS
-             
-            ],
-          ),
-
-            const SizedBox(height: 10),
-        // ✅ The conditional button
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        // The conditional button
         ElevatedButton(
+          onPressed: () async {
+            final bool isSessionOpen = sessionState;
+
+            if (isSessionOpen) {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (context) => HomePage(
+                    shopCode: config['shop_code'] ?? '', 
+                    posConfig: config,
+                    posId: config['id'],
+                    sessionState: true,
+                  ),
+                ),
+              );
+            } else {
+              final didOpen = await showDialog<bool>(
+                context: context,
+                builder: (_) => OpenSessionDialog(
+                  posId: config['id'],
+                  sessionState: false,
+                ),
+              );
+
+              if (didOpen == true) {
+                // Reload POS configs to reflect new state and session ID
+                await fetchPOSConfigs();
+                setState(() {});
+              }
+            }
+          },
           style: ElevatedButton.styleFrom(
             padding: const EdgeInsets.symmetric(horizontal: 30, vertical: 19),
-            backgroundColor: sessionState ? const Color.fromARGB(255, 20, 98, 161) : const Color.fromARGB(255, 10, 110, 14), // Change color based on state
+            backgroundColor: sessionState // ✅ Check the local sessionState variable
+                ? const Color.fromARGB(255, 20, 98, 161) // Blue when open
+                : const Color.fromARGB(255, 10, 110, 14), // Green when closed
             foregroundColor: Colors.white,
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-            textStyle: const TextStyle(fontSize: 18, fontWeight: FontWeight.w500,fontFamily: "Arial"),
+            textStyle: const TextStyle(
+                fontSize: 18, fontWeight: FontWeight.w500, fontFamily: "Arial"),
           ),
-         onPressed: () {
-  // Use the correctly defined variables from your _buildProfileView method
-  final posId = config['id']; 
-// print("Selected POS ID: $shopCode");
-  Navigator.push(
-    context,
-    MaterialPageRoute(
-      builder: (context) => HomePage(
-        shopCode: shopCode,
-        posConfig: config, // ✅ Pass the 'config' map as 'posConfig'
-        posId: posId,      // ✅ Pass the 'id' from the config map
-        sessionState: sessionState, // This variable is already correct
-      ),
-    ),
-  );
-},
           child: Text(
-            sessionState =='opening_control' ? 'Continue Selling' : 'Start Billing',
+            sessionState // ✅ Check the local sessionState variable
+                ? 'Continue Selling'
+                : 'Start Billing',
           ),
         ),
-
-          // Optional: Footer Info
-          
-        ],
-      ),
-    );
-  
-  
+      ],
+    ),
+  );
 }
-  
   
 
 Widget _infoRow(IconData icon, String label, String value) => Padding(

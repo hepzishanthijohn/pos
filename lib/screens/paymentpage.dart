@@ -15,6 +15,7 @@ class PaymentPage extends StatefulWidget {
   final int productId;
   final double totalAmount;
   final bool sessionState; 
+  final String shopSessionId;
   final int posId; 
   final String shopCode;
   final String? customerName;
@@ -37,6 +38,7 @@ final double? totalTaxAmount;
     required this.sessionState,
     required this.totalAmount,
     required this.cart,
+    required this.shopSessionId,
     required this.posConfig,
     this.customerName,
     this.customerPhone,
@@ -195,7 +197,7 @@ OrderSQLiteHelper().insertOrderFromFields(
   OrderSQLiteHelper().printAllOrders();
 
   // ✅ UPDATE STOCK HERE
-  await ProductSQLiteHelper().updateStockAfterOrder(widget.cart);
+  // await ProductSQLiteHelper().updateStockAfterOrder(widget.cart);
 
   // --- START: MODAL AND NAVIGATION LOGIC ADDED HERE ---
   // Show a success AlertDialog
@@ -258,6 +260,7 @@ OrderSQLiteHelper().insertOrderFromFields(
  Navigator.of(context).pushReplacement(
   MaterialPageRoute(
     builder: (context) => InvoicePage(
+      shopSessionId: widget.shopSessionId,
       productId: widget.productId,
       posId: widget.posId,
       sessionState: widget.sessionState,

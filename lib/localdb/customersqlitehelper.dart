@@ -32,17 +32,18 @@ class Customersqlitehelper {
     print("✅ DB opened");
 
     _db!.execute('''
-      CREATE TABLE IF NOT EXISTS customers (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        remote_id INTEGER,
-        name TEXT NOT NULL,
-        email TEXT,
-        phone TEXT,
-        contact_address TEXT,
-        company_type TEXT,
-        is_synced INTEGER DEFAULT 0,
-        synced_at TEXT
-      );
+     CREATE TABLE IF NOT EXISTS customers (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  remote_id INTEGER,
+  name TEXT NOT NULL,
+  email TEXT,
+  phone TEXT UNIQUE,
+  contact_address TEXT,
+  company_type TEXT,
+  is_synced INTEGER DEFAULT 1,
+  synced_at TEXT
+);
+
     ''');
 
     print("✅ customers table created (if not exists)");
@@ -60,21 +61,122 @@ class Customersqlitehelper {
       rethrow;
     }
   }
-  /// Insert customers from API (upsert)
- Future<void> syncCustomersApi(String jsonData) async {
-    final decoded = json.decode(jsonData);
-    final List<dynamic>? result = decoded['result'];
-    if (result == null) {
-      print('syncCustomersApi: No "result" key in JSON data');
-      return;
+Future<void> syncCustomersFromServer(String apiUrl, String sessionId) async {
+  try {
+    final response = await http.get(
+      Uri.parse(apiUrl),
+      headers: {'Cookie': 'session_id=$sessionId'},
+    );
+
+    if (response.statusCode != 200) {
+      throw HttpException('Failed to fetch customers: ${response.statusCode}');
     }
 
-    // Convert to List<Map<String, dynamic>>
-    final customersList = result.cast<Map<String, dynamic>>();
+    await syncCustomersApi(response.body);
 
-    await insertCustomers(customersList);
+    print("✅ Customer sync completed");
+  } catch (e) {
+    print("❌ Error syncing customers: $e");
+    rethrow;
+  }
+}
+
+Future<void> syncCustomersApi(String jsonData) async {
+  final decoded = json.decode(jsonData);
+  final List<dynamic>? result =
+      decoded is Map ? decoded['result'] : decoded;
+
+  if (result == null) {
+    print('syncCustomersApi: No "result" key in JSON data');
+    return;
   }
 
+  final customersList = result.cast<Map<String, dynamic>>();
+  final now = DateTime.now().toIso8601String();
+
+  // Existing IDs in local DB
+  final localIds = _db!
+      .select('SELECT remote_id FROM customers WHERE remote_id IS NOT NULL')
+      .map((row) => row['remote_id'] as int)
+      .toSet();
+
+  final serverIds = <int>{};
+
+  _db!.execute('BEGIN TRANSACTION;');
+  try {
+    for (final customer in customersList) {
+      final remoteId = customer['id'];
+      serverIds.add(remoteId);
+
+      final existing = _db!.select(
+        'SELECT * FROM customers WHERE remote_id = ?',
+        [remoteId],
+      );
+
+      if (existing.isEmpty) {
+        // Insert
+        _db!.execute('''
+          INSERT INTO customers (remote_id, name, email, phone, contact_address, company_type, is_synced, synced_at)
+          VALUES (?, ?, ?, ?, ?, ?, 1, ?);
+        ''', [
+          remoteId,
+          customer['name'],
+          customer['email'] is String ? customer['email'] : null,
+          customer['phone'],
+          customer['contact_address'],
+          customer['company_type'],
+          now,
+        ]);
+      } else {
+        // Update if any data differs
+        final row = existing.first;
+        if (row['name'] != customer['name'] ||
+            row['email'] != customer['email'] ||
+            row['phone'] != customer['phone'] ||
+            row['contact_address'] != customer['contact_address'] ||
+            row['company_type'] != customer['company_type']) {
+          _db!.execute('''
+            UPDATE customers 
+            SET name = ?, email = ?, phone = ?, contact_address = ?, company_type = ?, synced_at = ?, is_synced = 1
+            WHERE remote_id = ?;
+          ''', [
+            customer['name'],
+            customer['email'] is String ? customer['email'] : null,
+            customer['phone'],
+            customer['contact_address'],
+            customer['company_type'],
+            now,
+            remoteId,
+          ]);
+        }
+      }
+    }
+
+    // Delete missing customers
+    final idsToDelete = localIds.difference(serverIds);
+    for (final id in idsToDelete) {
+      _db!.execute('DELETE FROM customers WHERE remote_id = ?', [id]);
+    }
+
+    _db!.execute('COMMIT;');
+  } catch (e) {
+    _db!.execute('ROLLBACK;');
+    rethrow;
+  }
+}
+// Add this method to your Customersqlitehelper class
+Future<void> deleteUnsyncedCustomers() async {
+  if (_db == null) {
+    throw Exception("Database is not initialized.");
+  }
+  
+  // The SQL query deletes all rows where the is_synced column is 0.
+  // This effectively removes any customers that were created locally
+  // and have not yet been uploaded to the server.
+  _db!.execute('DELETE FROM customers WHERE is_synced = 0;');
+  
+  print('✅ All unsynced local customer data has been cleared from the database.');
+}
 
 
   /// Insert or update customer by remote_id or phone in the DB
@@ -87,23 +189,24 @@ class Customersqlitehelper {
       final result = stmt.select([remoteId]);
       stmt.dispose();
 
-      if (result.isNotEmpty) {
-        final updateStmt = _db!.prepare('''
-          UPDATE customers SET name = ?, email = ?, phone = ?, contact_address = ?, company_type = ?, is_synced = 1, synced_at = ?
-          WHERE remote_id = ?;
-        ''');
-        updateStmt.execute([
-          customer['name'],
-          customer['email'] is String ? customer['email'] : null,
-          phone,
-          customer['contact_address'],
-          customer['company_type'],
-          now,
-          remoteId,
-        ]);
-        updateStmt.dispose();
-        return;
-      }
+    if (result.isNotEmpty) {
+  final updateStmt = _db!.prepare('''
+    UPDATE customers SET 
+      name = ?, phone = ?, email = ?, contact_address = ?, company_type = ?, is_synced = 1, synced_at = ?
+    WHERE id = ?;
+  ''');
+  updateStmt.execute([
+    customer['name'],
+    customer['email'] is String ? customer['email'] : null,
+    phone,
+    customer['contact_address'],
+    customer['company_type'],
+    now,
+    remoteId, // Use remoteId for the WHERE clause
+  ]);
+  updateStmt.dispose();
+  return;
+}
     }
 
     if (phone != null) {

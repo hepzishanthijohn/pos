@@ -6,6 +6,7 @@ import 'package:getwidget/getwidget.dart';
 import 'package:flutter/material.dart';
 import 'package:hive/hive.dart';
 import 'package:http/http.dart' as http;
+import 'package:rcspos/localdb/localshopsqlitehelper.dart';
 import 'package:rcspos/localdb/product_sqlite_helper.dart';
 import 'package:rcspos/utils/urls.dart';
 
@@ -63,12 +64,12 @@ void didUpdateWidget(ProductPage oldWidget) {
 
 
 void startSyncTimer() {
-  Timer.periodic(const Duration(minutes: 30), (timer) {
-    syncWithServer();    // Sync only updates local DB
-  });
-
+  // Timer.periodic(const Duration(minutes: 30), (timer) {
+  //   syncWithServer();    // Sync only updates local DB
+  // });
+_initializeData();
   // Optional: sync immediately at first
-  // syncWithServer();
+  syncWithServer();
 }
 
 
@@ -78,29 +79,52 @@ void startSyncTimer() {
     await fetchProducts();
     setState(() => _loading = false);
   }
+// product_page.dart
 
 Future<void> fetchProducts() async {
   setState(() => _loading = true);
 
-  final box = await Hive.openBox('login');
-  final rawSession = box.get('session_id');
-final productHelper = ProductSQLiteHelper();
+  final productHelper = ProductSQLiteHelper();
+  final localPriceDbHelper = LocalShopPriceSQLiteHelper();
+  
+  // 1. Fetch products from the local database first
+  final List<Map<String, dynamic>> localProducts = await productHelper.fetchProducts();
+  
+  // 2. Fetch local price overrides
+  final List<Map<String, dynamic>> localPriceOverrides = await localPriceDbHelper.fetchAllLocalPrices();
 
-final localProducts = await productHelper.fetchProducts();
+  // Create a map for quick lookup of local prices
+  final Map<int, double> localPriceMap = {
+    for (var override in localPriceOverrides)
+      override['product_id']: override['local_shop_price'],
+  };
 
-setState(() {
-  products = localProducts;
-  _loading = false;
-});
- 
+  // 3. Merge local prices into the product list
+  final List<Map<String, dynamic>> mergedProducts = localProducts.map((product) {
+    final int productId = product['id'];
+    // Use the local price if it exists, otherwise use the product's default price
+    final displayPrice = localPriceMap.containsKey(productId)
+        ? localPriceMap[productId]!
+        : (product['list_price'] as num).toDouble();
+    
+    return {...product, 'display_price': displayPrice};
+  }).toList();
+
+  setState(() {
+    products = mergedProducts;
+    _loading = false;
+  });
 
   // ✅ Send total product count to parent
   widget.onTotalProductsChanged?.call(products.length);
 
 
+  // 4. Optionally, attempt to sync with the server in the background
+  // to ensure local data is up-to-date for the next session.
+  final box = await Hive.openBox('login');
+  final rawSession = box.get('session_id');
   if (rawSession == null) {
-    showError('Session not found. Please login again.');
-    setState(() => _loading = false);
+    debugPrint('Session not found. Sync with server aborted.');
     return;
   }
 
@@ -110,9 +134,7 @@ setState(() {
 
   final int? categoryId = widget.categoryId;
 
-  // API URL with fields
-  String url = '$baseurl/api/product.template'
-      '?query={id,display_name,image_128,taxes_id{id,name},default_code,pos_categ_ids{id,name},list_price,qty_available}';
+  String url = '$baseurl/api/product.product?query={id,display_name,image_128,taxes_id{id,name},default_code,pos_categ_ids{id,name},list_price,qty_available}';
 
   if (categoryId != null) {
     url += '&filter=[["pos_categ_ids", "=", $categoryId]]';
@@ -130,16 +152,10 @@ setState(() {
     if (response.statusCode == 200) {
       final json = jsonDecode(response.body);
       if (json['result'] is List) {
-        final List<Map<String, dynamic>> productList =
-            List<Map<String, dynamic>>.from(json['result']);
+        final List<Map<String, dynamic>> serverProducts = List<Map<String, dynamic>>.from(json['result']);
 
-        // Save to local SQLite
-        await productHelper.insertProducts(productList);
-
-        setState(() {
-          products = productList;
-          _loading = false;
-        });
+        // Save server data to local SQLite. This will update for the next session.
+        await productHelper.insertProducts(serverProducts);
       } else {
         throw Exception('Invalid API format');
       }
@@ -147,30 +163,18 @@ setState(() {
       throw HttpException('Failed status: ${response.statusCode}');
     }
   } catch (e) {
-    debugPrint('API fetch failed, trying local DB: $e');
-
-    List<Map<String, dynamic>> localProducts;
-    if (categoryId != null) {
-      localProducts = await productHelper.fetchProductsByCategory(categoryId);
-    } else {
-      localProducts = await productHelper.fetchProducts();
-    }
-
-    setState(() {
-      products = localProducts;
-      _loading = false;
-    });
+    debugPrint('Background sync with server failed: $e');
   } finally {
     productHelper.close();
+    localPriceDbHelper.close();
   }
 }
-
 Future<void> syncWithServer() async {
   final box = await Hive.openBox('login');
   final sessionId = box.get('session_id') ?? '';
   if (sessionId.isEmpty) return;
 
-  final url = '${baseurl}api/product.template?query={id,display_name,taxes_id{id,name},default_code,pos_categ_ids{id,name},list_price,qty_available}';
+  final url = '${baseurl}api/product.product?query={id,display_name,taxes_id{id,name},default_code,pos_categ_ids{id,name},list_price,qty_available}';
 
   try {
     final response = await http.get(
@@ -370,7 +374,7 @@ Padding(
           ),
           itemBuilder: (context, index) {
             final product = filteredProducts[index];
-            final price = (product['list_price'] ?? 0).toDouble();
+           final price = (product['display_price'] ?? product['list_price'] ?? 0).toDouble();
             final dynamic taxesId = product['taxes_id']; // Use dynamic to safely check type
 
             double gstRate = 0.0;
@@ -424,7 +428,11 @@ final taxList = taxListRaw.isNotEmpty ? taxListRaw : 'No Tax';
           
           print(product);
           // ✅ Use the null-aware operator for safety
-          widget.onAddToCart?.call({...product, 'quantity': 1});
+         widget.onAddToCart?.call({
+            ...product, 
+            'list_price': price, // <-- This is the key change
+            'quantity': 1
+          });
           setState(() {
             cartQuantities[productId] = 1;
             // ✅ Use the null-aware operator for safety

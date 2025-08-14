@@ -1,10 +1,16 @@
+import 'dart:convert';
+import 'dart:io';
+import 'package:http/http.dart' as http;
 import 'package:flutter/material.dart';
+import 'package:hive_flutter/adapters.dart';
 import 'package:rcspos/data/samplecustomers.dart';
 import 'package:rcspos/screens/customerpage.dart';
 import 'package:rcspos/screens/paymentpage.dart';
+import 'package:rcspos/utils/urls.dart';
 
 class CartPage extends StatefulWidget {
   final int productId;
+  final String shopSessionId;
   final String shopCode;
   final List<Map<String, dynamic>> cart;
   final bool sessionState; 
@@ -18,6 +24,7 @@ class CartPage extends StatefulWidget {
     super.key, 
     required this.cart,
     required this.productId,
+    required this.shopSessionId,
     required this.shopCode,
     this.customerName, 
      required this.posId, 
@@ -38,7 +45,8 @@ class _CartPageState extends State<CartPage> {
   bool isFreshEdit = true; // true = start from current value; false = appending
   final TextEditingController inputController = TextEditingController();
 final FocusNode inputFocusNode = FocusNode();
-
+double _minAmountForDiscount = 0.0;
+double _discountPercent = 0.0;
 
 
 
@@ -206,6 +214,54 @@ void initState() {
   _customerName = widget.customerName;
   _customerPhone = ''; 
    _calculateInitialGst(); 
+    fetchLoyaltyDiscount(); 
+}
+
+Future<void> fetchLoyaltyDiscount() async {
+  final box = await Hive.openBox('login');
+  final rawSession = box.get('session_id');
+
+  if (rawSession == null) {
+    debugPrint('Session not found. Sync with server aborted.');
+    return;
+  }
+
+  final sessionId = rawSession.contains('session_id=')
+      ? rawSession
+      : 'session_id=$rawSession';
+
+  try {
+    final url =
+        '${baseurl}api/loyalty.program?query={id,name,date_from,date_to,rule_ids{id,minimum_amount},reward_ids{id,discount}}&filter=[["date_from", "<=", "2025-08-06"],["date_to", ">=", "2025-08-06"]]';
+
+    final response = await http.get(
+      Uri.parse(url),
+      headers: {
+        HttpHeaders.cookieHeader: sessionId,
+        HttpHeaders.contentTypeHeader: 'application/json',
+      },
+    );
+
+    if (response.statusCode == 200) {
+      // ✅ Correct: decode the response body
+      final data = jsonDecode(response.body);
+
+      if (data['result'] != null && data['result'].isNotEmpty) {
+        final rule = data['result'][0]['rule_ids']?[0];
+        final reward = data['result'][0]['reward_ids']?[0];
+
+        setState(() {
+          _minAmountForDiscount = (rule?['minimum_amount'] ?? 0).toDouble();
+          _discountPercent = (reward?['discount'] ?? 0).toDouble();
+        });
+      }
+    } else {
+      debugPrint(
+          '⚠ Loyalty discount fetch failed. Status code: ${response.statusCode}');
+    }
+  } catch (e) {
+    print('❌ Failed to load loyalty discount: $e');
+  }
 }
 
 Future<bool> _onWillPop() async {
@@ -244,28 +300,50 @@ void _calculateInitialGst() {
   }
 
 void onPaymentPressed() {
-  double total = widget.cart.fold(
+  // 1️⃣ Calculate subtotal
+  double subtotal = widget.cart.fold(
     0.0,
-    (sum, item) => sum + item['list_price'] * item['quantity'],
+    (sum, item) => sum + (item['list_price'] ?? 0) * (item['quantity'] ?? 0),
   );
- print("product Id: ${widget.productId}");
-Navigator.push(
-  context,
-  MaterialPageRoute(
-    builder: (context) => PaymentPage(
-      shopCode: widget.shopCode,
-      productId: widget.productId,
-      cart: widget.cart,
-      posId: widget.posId,
-      sessionState: widget.sessionState,
-      posConfig: widget.posConfig,
-      totalAmount: total,
-      customerName: _customerName,       // From your state
-      customerPhone: _customerPhone,     // From your state
-    ),
-  ),
-);
 
+  // 2️⃣ Check and apply discount
+  double discountAmount = 0.0;
+  if (_discountPercent > 0 && subtotal >= _minAmountForDiscount) {
+    discountAmount = subtotal * (_discountPercent / 100);
+  }
+
+  // 3️⃣ Calculate GST on discounted prices
+  double totalWithGst = widget.cart.fold(0.0, (sum, item) {
+    double price = (item['list_price'] ?? 0).toDouble();
+    int quantity = (item['quantity'] ?? 1);
+
+    // Apply proportional discount if eligible
+    if (discountAmount > 0) {
+      price = price - (price * (_discountPercent / 100));
+    }
+
+    double gst = (item['gst'] ?? 0.0).toDouble();
+    return sum + ((price + gst) * quantity);
+  });
+
+  // 4️⃣ Send the correct final amount to PaymentPage
+  Navigator.push(
+    context,
+    MaterialPageRoute(
+      builder: (context) => PaymentPage(
+        shopSessionId: widget.shopSessionId,
+        shopCode: widget.shopCode,
+        productId: widget.productId,
+        cart: widget.cart,
+        posId: widget.posId,
+        sessionState: widget.sessionState,
+        posConfig: widget.posConfig,
+        totalAmount: totalWithGst,  // ✅ final price after discount + GST
+        customerName: _customerName,
+        customerPhone: _customerPhone,
+      ),
+    ),
+  );
 }
 
 void onQtyPressed() {
@@ -315,10 +393,30 @@ void onPricePressed() {
 
   @override
   Widget build(BuildContext context) {
-    double total = widget.cart.fold(0.0, (sum, item) => sum + item['list_price'] * item['quantity']);
-  double totalWithGst = widget.cart.fold(0.0, (sum, item) {
+   double subtotal = widget.cart.fold(
+  0.0,
+  (sum, item) => sum + (item['list_price'] ?? 0) * (item['quantity'] ?? 0),
+);
+
+// Discount amount (from API)
+double discountAmount = 0.0;
+if (_discountPercent > 0 && subtotal >= _minAmountForDiscount) {
+  discountAmount = subtotal * (_discountPercent / 100);
+}
+
+// Subtotal after discount
+double subtotalAfterDiscount = subtotal - discountAmount;
+
+// GST calculation based on discounted prices
+double totalWithGst = widget.cart.fold(0.0, (sum, item) {
   double price = (item['list_price'] ?? 0).toDouble();
   int quantity = (item['quantity'] ?? 1);
+
+  // Apply proportional discount per item if eligible
+  if (discountAmount > 0) {
+    price = price - (price * (_discountPercent / 100));
+  }
+
   double gst = (item['gst'] ?? 0.0).toDouble();
   return sum + ((price + gst) * quantity);
 });
@@ -477,8 +575,8 @@ LayoutBuilder(
     bool isMobile = constraints.maxWidth < 600;
 
     return isMobile
-        ? _buildMobileTotalSection(total, totalWithGst)
-        : _buildDesktopTotalSection(total, totalWithGst);
+        ? _buildMobileTotalSection(subtotal, totalWithGst)
+        : _buildDesktopTotalSection(subtotal, totalWithGst);
   },
 ),
  // Keypad Area
@@ -773,6 +871,7 @@ Column(
           ),
         ),
         const SizedBox(width: 8),
+        
         Text(
           '₹${total.toStringAsFixed(2)}',
           style: const TextStyle(
@@ -784,6 +883,25 @@ Column(
         ),
       ],
     ),
+    if (_discountPercent > 0 && total >= _minAmountForDiscount)
+  Row(
+    children: [
+      const Text(
+        'Discount:',
+        style: TextStyle(fontSize: 14, color: Colors.white, fontFamily: "Arial"),
+      ),
+      const SizedBox(width: 8),
+      Text(
+        '-₹${(total * (_discountPercent / 100)).toStringAsFixed(2)} (${_discountPercent.toStringAsFixed(0)}%)',
+        style: const TextStyle(
+          fontSize: 17,
+          fontWeight: FontWeight.bold,
+          color: Colors.yellow,
+        ),
+      ),
+    ],
+  ),
+
     const SizedBox(height: 4),
     Row(
       children: [
@@ -858,6 +976,25 @@ Widget _buildMobileTotalSection(double total, double totalWithGst) {
             Text('₹${total.toStringAsFixed(2)}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Colors.white, fontFamily: "Arial")),
           ],
         ),
+       if (_discountPercent > 0 && total >= _minAmountForDiscount)
+  Row(
+    children: [
+      const Text(
+        'Discount:',
+        style: TextStyle(fontSize: 14, color: Colors.white, fontFamily: "Arial"),
+      ),
+      const SizedBox(width: 8),
+      Text(
+        '-₹${(total * (_discountPercent / 100)).toStringAsFixed(2)} (${_discountPercent.toStringAsFixed(0)}%)',
+        style: const TextStyle(
+          fontSize: 17,
+          fontWeight: FontWeight.bold,
+          color: Colors.yellow,
+        ),
+      ),
+    ],
+  ),
+
         const SizedBox(height: 0),
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,

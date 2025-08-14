@@ -36,40 +36,40 @@ class ProductSQLiteHelper {
     _isInitialized = true;
   }
 
-  Future<double> getStockForProduct(int productId) async {
-    await _ensureDbInitialized();
-    final result = _db!.select(
-      'SELECT qty_available FROM products WHERE id = ?',
-      [productId],
-    );
-    return result.isNotEmpty
-        ? (result.first['qty_available'] as num).toDouble()
-        : 0.0;
-  }
+  // Future<double> getStockForProduct(int productId) async {
+  //   await _ensureDbInitialized();
+  //   final result = _db!.select(
+  //     'SELECT qty_available FROM products WHERE id = ?',
+  //     [productId],
+  //   );
+  //   return result.isNotEmpty
+  //       ? (result.first['qty_available'] as num).toDouble()
+  //       : 0.0;
+  // }
 
-  Future<void> updateStockAfterOrder(List<Map<String, dynamic>> cartItems) async {
-    await _ensureDbInitialized();
-    try {
-      _db!.execute('BEGIN TRANSACTION;');
-      for (final item in cartItems) {
-        final int productId = item['id'];
-        final double qtySold = (item['quantity'] ?? 0).toDouble();
+  // Future<void> updateStockAfterOrder(List<Map<String, dynamic>> cartItems) async {
+  //   await _ensureDbInitialized();
+  //   try {
+  //     _db!.execute('BEGIN TRANSACTION;');
+  //     for (final item in cartItems) {
+  //       final int productId = item['id'];
+  //       final double qtySold = (item['quantity'] ?? 0).toDouble();
 
-        _db!.execute(
-          '''
-          UPDATE products
-          SET qty_available = qty_available - ?
-          WHERE id = ?;
-          ''',
-          [qtySold, productId],
-        );
-      }
-      _db!.execute('COMMIT;');
-    } catch (e) {
-      _db!.execute('ROLLBACK;');
-      print('⚠️ Failed to update stock: $e');
-    }
-  }
+  //       _db!.execute(
+  //         '''
+  //         UPDATE products
+  //         SET qty_available = qty_available - ?
+  //         WHERE id = ?;
+  //         ''',
+  //         [qtySold, productId],
+  //       );
+  //     }
+  //     _db!.execute('COMMIT;');
+  //   } catch (e) {
+  //     _db!.execute('ROLLBACK;');
+  //     print('⚠️ Failed to update stock: $e');
+  //   }
+  // }
 
   Future<List<Map<String, dynamic>>> fetchProductsByCategory(int categoryId) async {
     await _ensureDbInitialized();
@@ -183,6 +183,28 @@ Future<void> clearProducts() async {
   _db!.execute('DELETE FROM products;');
   print('✅ Old product data cleared successfully.');
 }
+
+
+Future<List<Map<String, dynamic>>> fetchProductsWithLocalPrice() async {
+  await _ensureDbInitialized();
+
+  // This assumes your local prices table is called "local_prices"
+  // and has columns: product_id, local_shop_price
+  final result = _db!.select('''
+    SELECT p.*,
+           COALESCE(lp.local_shop_price, p.list_price) AS display_price
+    FROM products p
+    LEFT JOIN local_prices lp 
+           ON p.id = lp.product_id;
+  ''');
+
+  return result.map((row) {
+    final product = _mapRowToProduct(row);
+    product['display_price'] = row['display_price'];
+    return product;
+  }).toList();
+}
+
 
   void close() {
     _db?.dispose();

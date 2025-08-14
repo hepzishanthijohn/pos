@@ -84,6 +84,22 @@ class PdtableSQLiteHelper {
       'synced_at': row['synced_at'],
     }).toList();
   }
+
+  Future<void> updateProductPriceByCode({
+    required String productCode,
+    required double newPrice,
+  }) async {
+    db.execute(
+      '''
+        UPDATE products
+        SET list_price = ?
+        WHERE default_code = ?;
+      ''',
+      [newPrice, productCode],
+    );
+  }
+
+
 void debugPrintAllProductstb() {
   final result = db.select('SELECT * FROM products');
 

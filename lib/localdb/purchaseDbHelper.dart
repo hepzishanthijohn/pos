@@ -39,7 +39,11 @@ Future<sql.Database> _initDB() async {
 
   return _db!;
 }
-
+// Inside the PurchaseDBHelper class
+Future<String> getDbPath() async {
+  final dir = await getApplicationDocumentsDirectory();
+  return join(dir.path, _dbName);
+}
 
 void _migrateDatabase(sql.Database db) {
   try {
