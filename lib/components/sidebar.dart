@@ -1,6 +1,7 @@
 // lib/components/app_drawer.dart
 import 'dart:convert';
 import 'dart:io';
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:hive/hive.dart';
 import 'package:http/http.dart' as http;
@@ -9,8 +10,6 @@ import 'package:rcspos/screens/customerpage.dart';
 import 'package:rcspos/screens/home.dart';
 import 'package:rcspos/screens/loginpage.dart';
 import 'package:rcspos/screens/orderslistpage.dart';
-import 'package:rcspos/screens/orderspage.dart';
-import 'package:rcspos/screens/productpage.dart';
 import 'package:rcspos/screens/productstablepage.dart';
 import 'package:rcspos/utils/urls.dart';
 
@@ -42,88 +41,132 @@ class _AppDrawerState extends State<AppDrawer> {
   bool _loading = true;
 
 
+ Timer? _syncTimer;
+
   @override
   void initState() {
     super.initState();
-    fetchCategories();
+    _loadLocalCategories();
+    _startPeriodicSync();
   }
 
-Future<void> fetchCategories() async {
+@override
+void dispose() {
+  _syncTimer?.cancel();
+  super.dispose();
+}
+
+
+
+void printLastSyncTime() async {
+ final categoryHelper = CategorySQLiteHelper();
+await categoryHelper.init();
+
+
+
+}
+
+// Load categories from local DB
+  Future<void> _loadLocalCategories() async {
+    final catHelper = CategorySQLiteHelper();
+    await catHelper.init();
+    final localCats = await catHelper.fetchCategories();
+    print("Loaded from local DB: $localCats");  // 👈 check this
+    setState(() {
+      categories = localCats;
+      _loading = false;
+    });
+    // Removed catHelper.close() to keep DB connection open
+    // catHelper.close();
+  }
+
+// Periodic sync timer
+void _startPeriodicSync() {
+  // _syncTimer = Timer.periodic(Duration(minutes: 1), (timer) {
+  //   _fetchAndUpdateCategories();
+  // });
+  // Also trigger immediately:
+  _fetchAndUpdateCategories();
+}
+
+// Fetch from server and update local DB
+Future<void> _fetchAndUpdateCategories() async {
   final box = await Hive.openBox('login');
-  final rawSession = box.get('session_id');
+  final session = box.get('session_id') ?? '';
+  if (session.isEmpty) return;
 
-  final catghelper = CategorySQLiteHelper();
-  await catghelper.init();
-
-  if (rawSession == null) {
-    setState(() => _loading = false);
-    debugPrint('Session ID not found.');
-    return;
-  }
-
-  final sessionId = rawSession.contains('session_id=') ? rawSession : 'session_id=$rawSession';
+  final catHelper = CategorySQLiteHelper();
+  await catHelper.init();
   final url = '${baseurl}api/pos.category';
-
   try {
-    final response = await http.get(
-      Uri.parse(url),
-      headers: {
-        HttpHeaders.cookieHeader: sessionId,
-        HttpHeaders.contentTypeHeader: 'application/json',
-      },
-    );
+    final response = await http.get(Uri.parse(url), headers: {
+      HttpHeaders.cookieHeader: session.startsWith('session_id=')
+          ? session
+          : 'session_id=$session',
+      HttpHeaders.contentTypeHeader: 'application/json',
+    });
 
-    if (response.statusCode == 200) {
-      final json = jsonDecode(response.body);
-      if (json['result'] is List) {
-        final List<Map<String, dynamic>> result = List<Map<String, dynamic>>.from(json['result']);
-        await catghelper.insertCategories(result); // 💾 Save to local SQLite
+      if (response.statusCode == 200) {
+        final jsonResp = jsonDecode(response.body);
+        print("Server response for categories: $jsonResp");
+        if (jsonResp['result'] is List) {
+          final serverCategories = List<Map<String, dynamic>>.from(jsonResp['result']);
 
-        setState(() {
-          categories = result;
-          _loading = false;
-        });
-      } else {
-        throw Exception('Invalid response format');
+          if (serverCategories.isNotEmpty) {
+            final serverIds = serverCategories.map((c) => c['id'] as int).toList();
+            print("Server category IDs: $serverIds");
+            await catHelper.deleteCategoriesNotIn(serverIds);
+            await catHelper.insertOrUpdateCategories(serverCategories);
+
+            final updatedCategories = await catHelper.fetchCategories();
+            print("Categories after update: $updatedCategories");
+            if (mounted) {
+              if (updatedCategories.isNotEmpty) {
+                setState(() {
+                  categories = updatedCategories;
+                  _loading = false;
+                });
+              } else {
+                print("⚠️ Updated categories empty, retaining previous categories.");
+              }
+            }
+          } else {
+            print("⚠️ Server returned empty categories, keeping local data.");
+            // Do not delete categories if server returns empty
+            final localCategories = await catHelper.fetchCategories();
+            print("Local categories retained: $localCategories");
+            if (mounted) {
+              if (localCategories.isNotEmpty) {
+                setState(() {
+                  categories = localCategories;
+                  _loading = false;
+                });
+              } else {
+                print("⚠️ Local categories empty, no categories to display.");
+              }
+            }
+          }
+        } else {
+          print("⚠️ Server response 'result' is not a list, loading local categories.");
+          final localCategories = await catHelper.fetchCategories();
+          print("Local categories loaded: $localCategories");
+          if (mounted) {
+            setState(() {
+              categories = localCategories;
+              _loading = false;
+            });
+          }
+        }
       }
-    } else {
-      throw HttpException('Status code: ${response.statusCode}');
-    }
-  } on SocketException {
-    final localCategories = catghelper.fetchCategories();
-    setState(() {
-      categories = localCategories;
-      _loading = false;
-    });
-    debugPrint('Offline mode: Categories loaded from local DB');
   } catch (e) {
-    final localCategories = catghelper.fetchCategories();
-    setState(() {
-      categories = localCategories;
-      _loading = false;
-    });
-    debugPrint('Error loading categories: $e');
+    print("❌ Failed to fetch categories: $e");
+    // Local categories stay as fallback
   } finally {
-    catghelper.close();
+    catHelper.close();
   }
 }
 
 
-Widget buildCategoryIcon(dynamic imageValue) {
-  if (imageValue is! String || imageValue == 'false') {
-    return const Icon(Icons.category);
-  }
-
-  try {
-    return CircleAvatar(
-      radius: 16,
-      backgroundImage: MemoryImage(base64Decode(imageValue)),
-      backgroundColor: Colors.transparent,
-    );
-  } catch (_) {
-    return const Icon(Icons.category);
-  }
-}
 
 
   @override
@@ -137,7 +180,7 @@ Widget buildCategoryIcon(dynamic imageValue) {
                 const DrawerHeader(
  decoration: const BoxDecoration(
     gradient: LinearGradient(
-      colors: [Color(0xFF185A9D),Color(0xFF43CEA2), ],
+      colors: [Color.fromARGB(255, 11, 87, 163),Color(0xFF43CEA2), ],
       begin: Alignment.topLeft,
       end: Alignment.bottomRight,
     ),
@@ -149,18 +192,38 @@ Widget buildCategoryIcon(dynamic imageValue) {
                       'Categories',
                       style: TextStyle(
                         color: Colors.white,
-                        fontSize: 24,
+                        fontSize: 20,
                       ),
                     ),
                   ),
                 ),
-                
-  // Static "All Products" menu
-...categories.map((cat) {
-  return ListTile(
-    leading: buildCategoryIcon(cat['image_128']),
-    title: Text(cat['display_name'] ?? 'Unnamed'),
-   onTap: () {
+
+                // All Products option
+                ListTile(
+                  leading: const Icon(Icons.inventory),
+                  title: const Text('All Products'),
+                  onTap: () {
+                    Navigator.pushReplacement(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => HomePage(
+                          posId: widget.posId,
+                          sessionState: widget.sessionState,
+                          categoryId: null,
+                          categoryName: null,
+                          posConfig: widget.posConfig,
+                        ),
+                      ),
+                    );
+                  },
+                ),
+
+ ...categories.map((cat) {
+                print("Rendering category: $cat");  // 👈 log each
+                return ListTile(
+                  leading: const Icon(Icons.category),
+                  title: Text(cat['display_name'] ?? 'Unnamed'),
+                     onTap: () {
   print('Category tapped: id=${cat['id']}, name=${cat['name']}');
   Navigator.pushReplacement(
     context,
@@ -174,11 +237,10 @@ Widget buildCategoryIcon(dynamic imageValue) {
       ),
     ),
   );
-}
+},
 
-  );
-}).toList(),
-
+                );
+              }).toList(),
   
 ListTile(
                 leading: const Icon(Icons.inventory_2), // Changed from Icons.grid_view

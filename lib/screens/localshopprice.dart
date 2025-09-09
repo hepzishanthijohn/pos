@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:flutter/material.dart';
 import 'package:rcspos/localdb/localshopsqlitehelper.dart';
 import 'package:rcspos/localdb/product_sqlite_helper.dart';
+
 import 'package:rcspos/utils/urls.dart';
 
 class LocalShopPricePage extends StatefulWidget {
@@ -323,60 +324,17 @@ final db = await dbHelper.getDatabase(); // ✅ safe public getter // sqlite3.Da
 }
 
 Future<List<Map<String, dynamic>>> _fetchProductsFromServer() async {
-  final url = Uri.parse('$baseurl/api/product.template?query={id,display_name,default_code,list_price}');
-  final box = await Hive.openBox('login');
-  final rawSession = box.get('session_id');
-
-  if (rawSession == null || (rawSession as String).trim().isEmpty) {
-    debugPrint("No session ID available for fetching products.");
-    return [];
-  }
-
-  final sessionId = (rawSession as String).startsWith('session_id=')
-      ? rawSession
-      : 'session_id=${rawSession.toString()}';
-
   try {
-    final response = await http.get(
-      url,
-      headers: {
-        HttpHeaders.cookieHeader: sessionId,
-        HttpHeaders.contentTypeHeader: 'application/json',
-      },
-    );
-
-    if (response.statusCode == 200) {
-      final Map<String, dynamic> responseJson = jsonDecode(response.body);
-
-      /// --- **IMPORTANT: use 'result', not 'results'** ---
-      final List<dynamic>? rawProducts = responseJson['result'];
-      if (rawProducts == null) {
-        debugPrint('Server response has no "result" key or it is null.');
-        return [];
-      }
-
-      // Clean/normalize data (handle default_code == false)
-      return rawProducts.map<Map<String, dynamic>>((product) {
-        final defaultCode = (product['default_code'] is String)
-            ? product['default_code']
-            : '';
-        return {
-          ...product,
-          'default_code': defaultCode,
-        };
-      }).toList();
-    } else {
-      debugPrint('Failed to load products from server: Status ${response.statusCode}');
-      _showError('Failed to load products from server: ${response.statusCode}');
-      return [];
-    }
+    final productDbHelper = ProductSQLiteHelper();
+    final localProducts = await productDbHelper.fetchProducts(); // Fetch from local SQLite
+    return localProducts;
   } catch (e) {
-    debugPrint('Error fetching products from server: $e');
-    _showError('Error fetching products: $e');
+    debugPrint('Error fetching products from local DB: $e');
+    _showError('Error loading products from local database.');
     return [];
   }
 }
-  
+
 
 
   double _toDouble(dynamic value) {

@@ -1,79 +1,122 @@
+import 'package:sqlite3/sqlite3.dart';
 import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
-import 'package:sqlite3/sqlite3.dart';
 
 class CategorySQLiteHelper {
-  late final Database db;
+  static final CategorySQLiteHelper _instance = CategorySQLiteHelper._internal();
+  factory CategorySQLiteHelper() => _instance;
+  CategorySQLiteHelper._internal();
 
+  Database? _db;
+  bool _isInitialized = false;
+
+  /// Initialize the SQLite database.
   Future<void> init() async {
-    final dir = await getApplicationDocumentsDirectory();
-    final dbPath = p.join(dir.path, 'categories.db');
-    db = sqlite3.open(dbPath);
+    if (_isInitialized) return;
 
-    db.execute('''
+    final dir = await getApplicationDocumentsDirectory();
+    final path = p.join(dir.path, 'categories.db');
+    print('CategorySQLiteHelper DB path: $path');
+
+
+
+    _db = sqlite3.open(path);
+
+    // Create table with correct schema matching server data
+    _db!.execute('''
       CREATE TABLE IF NOT EXISTS categories (
         id INTEGER PRIMARY KEY,
         name TEXT,
         display_name TEXT,
-        sequence INTEGER
+        synced_at TEXT
       );
     ''');
+
+    _isInitialized = true;
   }
 
-  Future<void> insertCategories(List<Map<String, dynamic>> categories) async {
-    db.execute('DELETE FROM categories;');
-    final stmt = db.prepare('''
-      INSERT INTO categories (id, name, display_name, sequence)
-      VALUES (?, ?, ?, ?);
-    ''');
+  /// Insert or update categories using batch transaction.
+  Future<void> insertOrUpdateCategories(List<Map<String, dynamic>> categories) async {
+    if (!_isInitialized || _db == null) return;
 
+    final db = _db!;
     db.execute('BEGIN TRANSACTION;');
-    for (final cat in categories) {
-      stmt.execute([
-        cat['id'],
-        cat['name'],
-        cat['display_name'],
-        cat['sequence']
-      ]);
+    try {
+      final insertStmt = db.prepare('''
+        INSERT INTO categories (
+          id, name, display_name, synced_at
+        ) VALUES (?, ?, ?, datetime('now'))
+        ON CONFLICT(id) DO UPDATE SET
+          name = excluded.name,
+          display_name = excluded.display_name,
+          synced_at = datetime('now');
+      ''');
+
+      for (final cat in categories) {
+        try {
+          insertStmt.execute([
+            cat['id'],
+            cat['name'],
+            cat['display_name'],
+          ]);
+        } catch (e) {
+          print('Error inserting category ${cat['id']}: $e');
+        }
+      }
+      insertStmt.dispose();
+      db.execute('COMMIT;');
+    } catch (e) {
+      db.execute('ROLLBACK;');
+      print('Failed upserting categories: $e');
     }
-    db.execute('COMMIT;');
-    stmt.dispose();
-  }
-void debugPrintAllCategories() {
-  final result = db.select('SELECT * FROM categories ORDER BY sequence ASC');
-
-  if (result.isEmpty) {
-    print('❌ No category data found in SQLite.');
-    return;
   }
 
-  print('📂 SQLite3 Category Data (Formatted Table):');
-  print('| ID  | Name            | Display Name      | Sequence |');
-  print('|-----|------------------|--------------------|----------|');
+  /// Delete categories not present in given list of IDs.
+  Future<void> deleteCategoriesNotIn(List<int> ids) async {
+    if (!_isInitialized || _db == null) return;
 
-  for (final row in result) {
-    final id = row['id'].toString().padRight(4);
-    final name = (row['name'] ?? '').toString().padRight(16).substring(0, 16);
-    final displayName = (row['display_name'] ?? '').toString().padRight(18).substring(0, 18);
-    final sequence = row['sequence'].toString().padRight(8);
-
-    print('| $id | $name | $displayName | $sequence |');
-  }
-}
-
-  List<Map<String, dynamic>> fetchCategories() {
-    final result = db.select('SELECT * FROM categories ORDER BY sequence ASC');
-
-    return result.map((row) => {
-      'id': row['id'],
-      'name': row['name'],
-      'display_name': row['display_name'],
-      'sequence': row['sequence'],
-    }).toList();
+    final db = _db!;
+    if (ids.isEmpty) {
+      db.execute('DELETE FROM categories;');
+    } else {
+      final idsStr = ids.join(',');
+      db.execute('DELETE FROM categories WHERE id NOT IN ($idsStr);');
+    }
   }
 
+  /// Fetch all categories ordered by display name.
+  Future<List<Map<String, dynamic>>> fetchCategories() async {
+    if (!_isInitialized || _db == null) return [];
+
+    try {
+      final result = _db!.select('SELECT * FROM categories ORDER BY display_name;');
+
+      return result.map((row) {
+        return {
+          'id': row['id'],
+          'name': row['name'],
+          'display_name': row['display_name'],
+        };
+      }).toList();
+    } catch (e) {
+      print('Failed fetching categories: $e');
+      return [];
+    }
+  }
+
+  /// Return the full path to the database file.
+  Future<String> getDatabasePath() async {
+    final dir = await getApplicationDocumentsDirectory();
+    return p.join(dir.path, 'categories.db');
+  }
+
+  /// Close the database connection.
   void close() {
-    db.dispose();
+    if (_db != null && _isInitialized) {
+      _db!.dispose();
+      _db = null;
+      _isInitialized = false;
+    }
   }
 }

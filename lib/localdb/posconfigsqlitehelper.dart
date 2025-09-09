@@ -44,15 +44,18 @@ class posConfigSQLiteHelper {
   Future<void> insertConfigs(List<Map<String, dynamic>> configs) async {
     final db = await database;
 
+    // Fetch existing session states before clearing
+    Map<int, int> existingStates = {};
+    final existing = db.select('SELECT id, current_session_state FROM pos_config');
+    for (final row in existing) {
+      existingStates[row['id'] as int] = row['current_session_state'] as int;
+    }
+
+    // Clear existing configs to avoid duplicates if API returns the same data
+    db.execute('DELETE FROM pos_config');
+
     for (final config in configs) {
-      final local = db.select(
-        'SELECT current_session_state FROM pos_config WHERE id = ?',
-        [config['id']],
-      );
-      int localSessionState = 0;
-      if (local.isNotEmpty && local.first['current_session_state'] != null) {
-        localSessionState = local.first['current_session_state'] as int;
-      }
+      int localSessionState = existingStates[config['id']] ?? 0;
 
       String shopAdminIdsJson = jsonEncode(config['shop_admin_ids']);
       String shopOwnerName = '';
@@ -87,6 +90,7 @@ class posConfigSQLiteHelper {
     }
   }
 
+
   Future<List<Map<String, dynamic>>> getAllConfigs() async {
     final db = await database;
     final result = db.select('SELECT * FROM pos_config');
@@ -109,18 +113,19 @@ class posConfigSQLiteHelper {
     }).toList();
   }
 
-  Future<Map<String, dynamic>?> getConfigById(int id) async {
-    final db = await database;
-    final result = db.select('SELECT * FROM pos_config WHERE id = ? LIMIT 1', [id]);
-    if (result.isEmpty) return null;
-    final row = result.first;
-    return {
-      'id': row['id'],
-      'name': row['name'],
-      'current_session_state': row['current_session_state'],
-      'session_id': row['session_id'],
-    };
-  }
+Future<Map<String, dynamic>?> getConfigById(int id) async {
+  final db = await database;
+  final result = db.select('SELECT * FROM pos_config WHERE id = ? LIMIT 1', [id]);
+  if (result.isEmpty) return null;
+  final row = result.first;
+  return {
+    'id': row['id'],
+    'name': row['name'],
+    'shop_code': row['shop_code'], // ✅ added
+    'current_session_state': row['current_session_state'],
+    'session_id': row['session_id'],
+  };
+}
 
   Future<void> clearConfigs() async {
     final db = await database;

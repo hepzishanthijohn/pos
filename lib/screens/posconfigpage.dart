@@ -1,44 +1,53 @@
 // file: posconfigpage.dart
-
 import 'dart:convert';
-import 'dart:io'; // For HttpHeaders
+import 'dart:io'; 
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:hive/hive.dart';
 import 'package:http/http.dart' as http;
+import 'package:intl/intl.dart';
 import 'package:rcspos/components/snackbar_helper.dart';
+import 'package:rcspos/localdb/CloseSessionSqliteHelper.dart';
 import 'package:rcspos/localdb/CreditCustomerSQLiteHelper.dart';
+import 'package:rcspos/localdb/customersqlitehelper.dart';
+import 'package:rcspos/localdb/orders_sqlite_helper.dart';
 import 'package:rcspos/localdb/posconfigsqlitehelper.dart';
 import 'package:rcspos/localdb/product_sqlite_helper.dart';
 import 'package:rcspos/localdb/purchaseDbHelper.dart';
 import 'package:rcspos/screens/CreditCustomersPage.dart';
+import 'package:rcspos/screens/customerpage.dart';
 import 'package:rcspos/screens/home.dart';
 import 'package:rcspos/screens/loginpage.dart';
 import 'package:rcspos/screens/open_session_dialog.dart';
+import 'package:rcspos/screens/ordersHistory.dart';
 import 'package:rcspos/screens/orderslistpage.dart';
-import 'package:rcspos/screens/productpage.dart';
 import 'package:rcspos/screens/productstablepage.dart';
-import 'package:rcspos/screens/purchaseDetails.dart';
 import 'package:rcspos/utils/urls.dart';
 
-
 class POSConfigPage extends StatefulWidget {
-
   const POSConfigPage({
     super.key,
- 
-    });
+  });
 
   @override
   State<POSConfigPage> createState() => _POSConfigPageState();
 }
 
-class _POSConfigPageState extends State<POSConfigPage> {
+class _POSConfigPageState extends State<POSConfigPage>
+    with TickerProviderStateMixin {
   bool _loading = true;
   int totalProducts = 0;
-  int totalCreditCustomers = 0;
+  int totalCustomers = 0;
   int totalSalesCount = 0;
   List<Map<String, dynamic>> _configs = [];
   String? _errorMessage;
+  Timer? _syncTimer;
+  late AnimationController _animationController;
+  late Animation<double> _fadeAnimation;
+  late Animation<Offset> _slideAnimation;
+  double _closingCash = 0.0;
+  DateTime? _lastClosedAt;
+
 
   final String apiUrl =
       '$baseurl/api/pos.config/?query={id,name,shop_addrs,shop_gst_no,shop_phone_no,shop_code,shop_admin_ids{id,name},last_session_closing_date}';
@@ -46,45 +55,81 @@ class _POSConfigPageState extends State<POSConfigPage> {
   @override
   void initState() {
     super.initState();
+
+    // Initialize animations
+    _animationController = AnimationController(
+      duration: const Duration(milliseconds: 800),
+      vsync: this,
+    );
+
+    _fadeAnimation = Tween<double>(
+      begin: 0.0,
+      end: 1.0,
+    ).animate(CurvedAnimation(
+      parent: _animationController,
+      curve: Curves.easeInOut,
+    ));
+
+    _slideAnimation = Tween<Offset>(
+      begin: const Offset(0, 0.3),
+      end: Offset.zero,
+    ).animate(CurvedAnimation(
+      parent: _animationController,
+      curve: Curves.easeOutBack,
+    ));
+
     fetchPOSConfigs();
     loadSummaryCounts();
+
+    // Start periodic sync (every 1 minute)
+    _syncTimer = Timer.periodic(const Duration(minutes: 1), (timer) async {
+      try {
+        debugPrint("🔄 Periodic sync triggered at ${DateTime.now()}");
+        await fetchPOSConfigs();
+        await loadSummaryCounts();
+        debugPrint("✅ Periodic sync completed successfully");
+      } catch (e, stackTrace) {
+        debugPrint("❌ Error during periodic sync: $e\n$stackTrace");
+      }
+    });
   }
-Future<void> loadSummaryCounts() async {
-  final products = await ProductSQLiteHelper().fetchProducts();
-  final credits = await CreditDbHelperRawSqlite().getCustomers();
 
-  // Assuming getCustomers() returns List or count, adjust if needed
-  final purchases = await PurchaseDBHelper().getTodaysPurchases(); // Or getTodaysPurchases() depending on your need
+  @override
+  void dispose() {
+    _syncTimer?.cancel();
+    _animationController.dispose();
+    super.dispose();
+  }
 
-  setState(() {
-    totalProducts = products.length;
-    totalCreditCustomers = credits.length;
-    totalSalesCount = purchases.length;  // Or .length if list, or adapt accordingly
-  });
-}
 
+
+  Future<void> loadSummaryCounts() async {
+    final products = await ProductSQLiteHelper().fetchProducts();
+    final customers = await Customersqlitehelper.instance.getAllCustomers();
+    final orders = await OrderSQLiteHelper().getTodaysOrders();
+    setState(() {
+      totalProducts = products.length;
+      totalCustomers = customers.length;
+      totalSalesCount = orders.length;
+    });
+  }
 
   Future<void> fetchPOSConfigs() async {
     setState(() {
       _loading = true;
       _errorMessage = null;
     });
-
     final box = await Hive.openBox('login');
     final sqlite = posConfigSQLiteHelper.instance;
-
     try {
       final rawSession = box.get('session_id');
-
-      if (rawSession == null || (rawSession as String).trim().isEmpty) {
+      if (rawSession == null || (rawSession.toString()).trim().isEmpty) {
         showError('Session ID not found. Please login again.');
         return;
       }
-
-      final sessionId = rawSession.startsWith('session_id=')
-          ? rawSession
+      final sessionId = rawSession.toString().startsWith('session_id=')
+          ? rawSession.toString()
           : 'session_id=$rawSession';
-
       final response = await http.get(
         Uri.parse(apiUrl),
         headers: {
@@ -92,34 +137,38 @@ Future<void> loadSummaryCounts() async {
           HttpHeaders.contentTypeHeader: 'application/json',
         },
       );
-
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
         final List configsRaw = data['result'] ?? [];
-
         if (configsRaw.isEmpty) {
           showError("No POS configurations found in the API response.");
           setState(() => _configs = []);
           return;
         }
-
         final List<Map<String, dynamic>> parsedConfigs =
             configsRaw.map((e) => Map<String, dynamic>.from(e)).toList();
-
         await sqlite.insertConfigs(parsedConfigs);
         final updatedConfigs = await sqlite.getAllConfigs();
-
         setState(() {
           _configs = updatedConfigs;
         });
+
+        if (_configs.isNotEmpty) {
+          await _fetchLatestClosingCash(_configs.first['id']);
+        }
+
+        // Start animation when data loads successfully
+        _animationController.forward();
       } else {
         final error = jsonDecode(response.body);
         final msg = error['error']?['data']?['message'] ?? response.body;
         showError("API Error: ${response.statusCode} - $msg");
-
         final offlineData = await sqlite.getAllConfigs();
         if (offlineData.isNotEmpty) {
           setState(() => _configs = offlineData);
+          if (_configs.isNotEmpty) {
+            await _fetchLatestClosingCash(_configs.first['id']);
+          }
           showCustomSnackBar(
             context: context,
             title: "Using Offline Data",
@@ -127,6 +176,7 @@ Future<void> loadSummaryCounts() async {
             backgroundColor: Colors.orange,
             icon: Icons.cloud_off,
           );
+          _animationController.forward();
         } else {
           setState(() => _configs = []);
           showError("No offline POS configs available.");
@@ -134,35 +184,63 @@ Future<void> loadSummaryCounts() async {
       }
     } catch (e, stackTrace) {
       debugPrint("❌ Exception during fetch: $e\n$stackTrace");
-
       final offlineData = await sqlite.getAllConfigs();
       if (offlineData.isNotEmpty) {
         setState(() => _configs = offlineData);
-        showCustomSnackBar(
-          context: context,
-          title: "Offline Mode",
-          message: "API failed. Loaded local POS configs.",
-          backgroundColor: Colors.orange,
-          icon: Icons.wifi_off,
-        );
+        if (_configs.isNotEmpty) {
+          await _fetchLatestClosingCash(_configs.first['id']);
+        }
+     
+        _animationController.forward();
       } else {
         setState(() => _configs = []);
         showError("No offline POS configs available.");
       }
-    } finally {
       setState(() => _loading = false);
     }
+    setState(() {
+      _loading = false;
+    });
   }
+
+
+Future<void> _fetchLatestClosingCash(int posId) async {
+  final closeSessions =
+      await CloseSessionSQLiteHelper.instance.fetchAllCloseSessions();
+
+  // Filter by posId
+  final latestClose = closeSessions
+      .where((cs) => cs['pos_id'] == posId)
+      .toList()
+    ..sort((a, b) => (b['closed_at'] ?? '').compareTo(a['closed_at'] ?? ''));
+
+  if (latestClose.isNotEmpty) {
+    final closedAtStr = latestClose.first['closed_at'] as String?;
+
+    setState(() {
+      _closingCash = latestClose.first['counted_cash'] ?? 0.0;
+
+      // Parse closed_at to DateTime
+      _lastClosedAt = closedAtStr != null ? DateTime.parse(closedAtStr) : null;
+    });
+  }
+}
 
   void showError(String message) {
     setState(() {
       _loading = false;
       _errorMessage = message;
     });
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: Colors.red.shade700,
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      ),
+    );
   }
 
-  // NOTE: These helper methods are no longer needed for the new UI but are kept for reference.
   Color getStatusColor(dynamic status) {
     if (status == true) return Colors.green.shade600;
     if (status == false) return Colors.red.shade600;
@@ -190,29 +268,85 @@ Future<void> loadSummaryCounts() async {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: const Text(
-          'Point Of Sale',
-          style: TextStyle(
-            fontFamily: 'Arial',
-            color: Colors.white,
-            fontWeight: FontWeight.bold,
+      backgroundColor: const Color(0xFFF8FAFC),
+      appBar: _buildModernAppBar(),
+      body: _loading 
+        ? _buildLoadingState() 
+        : _errorMessage != null
+          ? _buildErrorWidget()
+          : _configs.isEmpty
+            ? _buildNoConfigsWidget()
+            : _buildMainContent(),
+    );
+  }
+
+  PreferredSizeWidget _buildModernAppBar() {
+    return AppBar(
+      elevation: 0,
+      backgroundColor: Colors.transparent,
+      flexibleSpace: Container(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            colors: [
+              Color(0xFF667eea),
+              Color(0xFF764ba2),
+            ],
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
           ),
         ),
-        flexibleSpace: Container(
-          decoration: const BoxDecoration(
-            gradient: LinearGradient(
-              colors: [Color.fromARGB(255, 44, 145, 113), Color(0xFF185A9D)],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
+      ),
+      title: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: Colors.white.withOpacity(0.2),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: const Icon(
+              Icons.point_of_sale,
+              color: Colors.white,
+              size: 28,
             ),
           ),
-        ),
-        backgroundColor: Colors.transparent,
-        iconTheme: const IconThemeData(color: Colors.white),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.exit_to_app),
+          const SizedBox(width: 12),
+          const Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Point Of Sale',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 20,
+                  letterSpacing: 0.5,
+                ),
+              ),
+              Text(
+                'Dashboard',
+                style: TextStyle(
+                  color: Colors.white70,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w400,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+      actions: [
+        Container(
+          margin: const EdgeInsets.only(right: 16),
+          child: IconButton(
+            icon: Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: Colors.white.withOpacity(0.2),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Icon(Icons.exit_to_app, color: Colors.white),
+            ),
             tooltip: 'Logout',
             onPressed: () {
               Navigator.pushAndRemoveUntil(
@@ -222,389 +356,981 @@ Future<void> loadSummaryCounts() async {
               );
             },
           ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildLoadingState() {
+    return Center(
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(20),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withOpacity(0.1),
+                  blurRadius: 20,
+                  offset: const Offset(0, 10),
+                ),
+              ],
+            ),
+            child: const CircularProgressIndicator(
+              valueColor: AlwaysStoppedAnimation<Color>(Color(0xFF667eea)),
+              strokeWidth: 3,
+            ),
+          ),
+          const SizedBox(height: 14),
+          const Text(
+            'Loading POS Configuration...',
+            style: TextStyle(
+              fontSize: 16,
+              color: Colors.grey,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
         ],
       ),
- body: Center(
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          // Mobile view: No Card, with a smaller horizontal padding.
-          if (constraints.maxWidth < 800) {
-            return SingleChildScrollView(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 10.0),
-                child: _loading
-                    ? const Center(child: CircularProgressIndicator())
-                    : _errorMessage != null
-                        ? _buildErrorWidget()
-                        : _configs.isEmpty
-                            ? _buildNoConfigsWidget()
-                            : _buildProfileView(context),
-              ),
-            );
-          } else {
-            // Desktop/Tablet view: The Card widget wraps the content.
-            return Padding(
-              padding: const EdgeInsets.all(20.0),
-              child: Card(
-                color: Colors.white,
-                elevation: 8,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
+    );
+  }
+
+  Widget _buildMainContent() {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < 800) {
+          return _buildMobileLayout();
+        } else {
+          return _buildDesktopLayout();
+        }
+      },
+    );
+  }
+
+  Widget _buildMobileLayout() {
+    return SingleChildScrollView(
+      child: Padding(
+        padding: const EdgeInsets.all(0),
+        child: FadeTransition(
+          opacity: _fadeAnimation,
+          child: SlideTransition(
+            position: _slideAnimation,
+            child: _buildProfileView(context),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDesktopLayout() {
+    return Padding(
+      padding: const EdgeInsets.all(14.0),
+      child: Row(
+        children: [
+          // Left side - Decorative panel
+          Expanded(
+            flex: 2,
+            child: Container(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(24),
+                gradient: const LinearGradient(
+                  colors: [
+                    Color(0xFF667eea),
+                    Color(0xFF764ba2),
+                  ],
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
                 ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      flex: 1,
-                      child: Container(
-                        decoration: const BoxDecoration(
-                          borderRadius: BorderRadius.only(
-                            topLeft: Radius.circular(16),
-                            bottomLeft: Radius.circular(16),
-                          ),
-                          image: DecorationImage(
-                            image: AssetImage('assets/bgimage2.webp'),
-                            fit: BoxFit.cover,
-                          ),
+                boxShadow: [
+                  BoxShadow(
+                    color: const Color(0xFF667eea).withOpacity(0.3),
+                    blurRadius: 20,
+                    offset: const Offset(0, 10),
+                  ),
+                ],
+              ),
+              child: Stack(
+                children: [
+                  // Background pattern
+                  Positioned.fill(
+                    child: Container(
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(24),
+                        image: const DecorationImage(
+                          image: AssetImage('assets/bgimage2.webp'),
+                          fit: BoxFit.cover,
+                          opacity: 0.3,
                         ),
                       ),
                     ),
-                    Expanded(
-                      flex: 2,
-                      child: _loading
-                          ? const Center(child: CircularProgressIndicator())
-                          : _errorMessage != null
-                              ? _buildErrorWidget()
-                              : _configs.isEmpty
-                                  ? _buildNoConfigsWidget()
-                                  : _buildProfileView(context),
+                  ),
+                  // Content overlay
+                  Center(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(20),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withOpacity(0.2),
+                            borderRadius: BorderRadius.circular(20),
+                            border: Border.all(
+                              color: Colors.white.withOpacity(0.3),
+                              width: 1,
+                            ),
+                          ),
+                          child: const Icon(
+                            Icons.store,
+                            size: 80,
+                            color: Colors.white,
+                          ),
+                        ),
+                        const SizedBox(height: 24),
+                        const Text(
+                          'POS Management\nSystem',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 28,
+                            fontWeight: FontWeight.bold,
+                            height: 1.2,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        Text(
+                          'Streamline your business operations',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: Colors.white.withOpacity(0.9),
+                            fontSize: 16,
+                            fontWeight: FontWeight.w400,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(width:14),
+          // Right side - Main content
+          Expanded(
+            flex: 3,
+            child: Container(
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(24),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withOpacity(0.08),
+                    blurRadius: 30,
+                    offset: const Offset(0, 15),
+                  ),
+                ],
+              ),
+              child: SingleChildScrollView(    // Add scroll to prevent overflow
+                child: FadeTransition(
+                  opacity: _fadeAnimation,
+                  child: SlideTransition(
+                    position: _slideAnimation,
+                    child: _buildProfileView(context),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildProfileView(BuildContext context) {
+    final config = _configs.first;
+    final int shopId = config['id'] ?? 0;
+    final String name = config['name'] ?? 'Unnamed POS';
+    final String address = config['shop_addrs'] ?? 'Not set';
+    final String shopCode = config['shop_code']?.toString() ?? 'Not set';
+    final double cash = (config['last_session_closing_cash'] ?? 0.0).toDouble();
+    final String shopGstNo = (config['shop_gst_no'] ?? 'Not set').toString();
+    final String shopPhoneNo = config['shop_phone_no']?.toString() ?? '-';
+
+    // Shop owner name parsing
+    String shopOwnerName = 'N/A';
+    String shopOwnerId = 'N/A';
+    final dynamic adminRaw = config['shop_admin_ids'];
+    if (adminRaw != null) {
+      List<dynamic> adminList = [];
+      if (adminRaw is String) {
+        try {
+          adminList = jsonDecode(adminRaw) as List<dynamic>;
+        } catch (_) {
+          adminList = [];
+        }
+      } else if (adminRaw is List) {
+        adminList = adminRaw;
+      }
+      if (adminList.isNotEmpty) {
+        final names = adminList
+            .whereType<Map>()
+            .map((admin) => admin['name']?.toString())
+            .where((name) => name != null)
+            .cast<String>()
+            .toList();
+        final ids = adminList
+            .whereType<Map>()
+            .map((admin) => admin['id']?.toString())
+            .where((id) => id != null)
+            .cast<String>()
+            .toList();
+        if (names.isNotEmpty) {
+          shopOwnerName = names.join(', ');
+        }
+        if (ids.isNotEmpty) {
+          shopOwnerId = ids.join(', ');
+        }
+      }
+    }
+
+    final dynamic rawDate = config['last_session_closing_date'];
+    final String date = (rawDate == false || rawDate == null || rawDate.toString() == 'false')
+        ? 'N/A'
+        : _formatDate(rawDate.toString());
+
+    final dynamic localConfig = _configs.isNotEmpty ? _configs.first : null;
+    final int localSessionState = localConfig?['current_session_state'] ?? 0;
+    final bool sessionState = localSessionState == 1;
+
+return LayoutBuilder(
+  builder: (context, constraints) {
+    // 👇 Adjust padding based on screen width
+    double horizontalPadding = constraints.maxWidth < 600 ? 5.0 : 55.0;
+    double verticalPadding = constraints.maxWidth < 600 ? 15.0 : 55.0;
+
+    return Padding(
+      padding: EdgeInsets.symmetric(
+        horizontal: horizontalPadding,
+        vertical: verticalPadding,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Header section with shop info
+          _buildShopHeader(name, address, shopGstNo, _lastClosedAt),
+
+          const SizedBox(height: 10),
+
+          // Shop details cards
+          _buildShopDetailsSection(shopPhoneNo, shopOwnerName, cash),
+          const SizedBox(height: 20),
+
+          // Statistics section
+          _buildStatsSection(),
+          const SizedBox(height: 10),
+
+          // Action button
+          _buildActionButton(context, config, shopOwnerId, sessionState),
+        ],
+      ),
+    );
+  },
+);
+  }
+
+Widget _buildShopHeader(String name, String address, String shopGstNo, DateTime? lastClosedAt) {
+  return LayoutBuilder(
+    builder: (context, constraints) {
+      bool isMobile = constraints.maxWidth < 600;
+
+      return Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            colors: [
+              const Color(0xFF667eea).withOpacity(0.1),
+              const Color(0xFF764ba2).withOpacity(0.05),
+            ],
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+          ),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: const Color(0xFF667eea).withOpacity(0.2),
+            width: 1,
+          ),
+        ),
+        child: isMobile
+            ? Column( // 📱 Mobile layout
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  // Logo top center
+                  Container(
+                    padding: const EdgeInsets.all(4),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(20),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withOpacity(0.1),
+                          blurRadius: 15,
+                          offset: const Offset(0, 5),
+                        ),
+                      ],
+                    ),
+                    child: const CircleAvatar(
+                      radius: 40,
+                      backgroundColor: Colors.white,
+                      backgroundImage: AssetImage('assets/rcslogo.png'),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  // Shop details under logo
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Text(
+                        name,
+                        style: const TextStyle(
+                          fontSize: 22,
+                          fontWeight: FontWeight.bold,
+                          color: Color(0xFF2D3748),
+                          letterSpacing: 0.5,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(Icons.location_on, size: 16, color: Colors.grey.shade600),
+                          const SizedBox(width: 4),
+                          Text(
+                            address,
+                            style: TextStyle(
+                              color: Colors.grey.shade700,
+                              fontSize: 14,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'GST: $shopGstNo',
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: Colors.grey.shade600,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+  _lastClosedAt != null
+      ? 'Last Closed: ${DateFormat('dd/MM/yyyy hh:mm a').format(_lastClosedAt!)}'
+      : 'Last Closed: -',
+  style: TextStyle(
+    fontSize: 13,
+    color: Colors.grey.shade600,
+    fontWeight: FontWeight.w500,
+  ),
+),
+
+                    ],
+                  ),
+                ],
+              )
+            : Row( // 💻 Desktop/tablet layout
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  // Logo left
+                  Container(
+                    padding: const EdgeInsets.all(4),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(20),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withOpacity(0.1),
+                          blurRadius: 15,
+                          offset: const Offset(0, 5),
+                        ),
+                      ],
+                    ),
+                    child: const CircleAvatar(
+                      radius: 40,
+                      backgroundColor: Colors.white,
+                      backgroundImage: AssetImage('assets/rcslogo.png'),
+                    ),
+                  ),
+                  const SizedBox(width: 30),
+                  // Shop details right
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Text(
+                        name,
+                        style: const TextStyle(
+                          fontSize: 24,
+                          fontWeight: FontWeight.bold,
+                          color: Color(0xFF2D3748),
+                          letterSpacing: 0.5,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Icon(Icons.location_on, size: 16, color: Colors.grey.shade600),
+                          const SizedBox(width: 4),
+                          Text(
+                            address,
+                            style: TextStyle(
+                              color: Colors.grey.shade700,
+                              fontSize: 14,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Row(
+                        children: [
+                          Icon(Icons.receipt_long, size: 16, color: Colors.grey.shade600),
+                          const SizedBox(width: 4),
+                          Text(
+                            'GST: $shopGstNo',
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: Colors.grey.shade600,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                  Row(
+  children: [
+    Icon(Icons.schedule, size: 16, color: Colors.grey.shade600),
+    const SizedBox(width: 4),
+    Text(
+      _lastClosedAt != null
+          ? 'Last Closed: ${DateFormat('dd/MM/yyyy hh:mm a').format(_lastClosedAt!)}'
+          : 'Last Closed: -',
+      style: TextStyle(
+        fontSize: 13,
+        color: Colors.grey.shade600,
+        fontWeight: FontWeight.w500,
+      ),
+    ),
+  ],
+),
+  ],
+                  ),
+                ],
+              ),
+      );
+    },
+  );
+}
+
+Widget _buildShopDetailsSection(String phone, String owner, double cash) {
+  return LayoutBuilder(
+    builder: (context, constraints) {
+      bool isMobile = constraints.maxWidth < 500;
+
+      if (isMobile) {
+        // 📱 Mobile Layout → Vertical stacking
+        return Column(
+          children: [
+            _buildInfoCard(
+              icon: Icons.phone,
+              title: 'Phone',
+              value: phone,
+              color: const Color(0xFF10B981),
+            ),
+            const SizedBox(height: 10),
+            _buildInfoCard(
+              icon: Icons.person_outline,
+              title: 'Owner',
+              value: owner,
+              color: const Color(0xFF3B82F6),
+            ),
+            const SizedBox(height: 10),
+           // In your build method or another function that uses _buildInfoCard
+ _buildInfoCard(
+  icon: Icons.account_balance_wallet,
+  title: 'Closing Cash',
+  value: '₹${_closingCash.toStringAsFixed(2)}',
+  color: const Color(0xFFF59E0B),
+  onTap: () async {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (context) => SessionHistoryPage(),
+      ),
+    );
+  },
+),
+          ],
+        );
+      } else {
+        // 💻 Tablet/Desktop Layout → Row
+        return Row(
+          children: [
+            Expanded(
+              child: _buildInfoCard(
+                icon: Icons.phone,
+                title: 'Phone',
+                value: phone,
+                color: const Color(0xFF10B981),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: _buildInfoCard(
+                icon: Icons.person_outline,
+                title: 'Owner',
+                value: owner,
+                color: const Color(0xFF3B82F6),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: _buildInfoCard(
+  icon: Icons.account_balance_wallet,
+  title: 'Closing Cash',
+  value: '₹${_closingCash.toStringAsFixed(2)}',
+  color: const Color(0xFFF59E0B),
+  onTap: () async {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (context) => SessionHistoryPage(),
+      ),
+    );
+  },
+),
+
+//               child:_buildInfoCard(
+//   icon: Icons.account_balance_wallet,
+//   title: 'Closing Cash',
+//   value: '₹${_closingCash.toStringAsFixed(2)}',
+//   color: const Color(0xFFF59E0B),
+//   onTap: () async {
+//     // Fetch the latest closed session for this POS
+//     final closeSessions = await CloseSessionSQLiteHelper.instance.fetchAllCloseSessions();
+//     final config = _configs.isNotEmpty ? _configs.first : null;
+//     final int posId = config?['id'] ?? 0;
+//     final latestClose = closeSessions
+//         .where((cs) => cs['pos_id'] == posId)
+//         .toList()
+//       ..sort((a, b) => (b['closed_at'] ?? '').compareTo(a['closed_at'] ?? ''));
+//     if (latestClose.isNotEmpty) {
+//       _showLastClosedSessionModal(context, latestClose.first);
+//     } else {
+//       ScaffoldMessenger.of(context).showSnackBar(
+//         SnackBar(content: Text('No closed session data found.')),
+//       );
+//     }
+//   },
+// )
+
+            ),
+          ],
+        );
+      }
+    },
+  );
+}
+
+Widget _buildInfoCard({
+  required IconData icon,
+  required String title,
+  required String value,
+  required Color color,
+  VoidCallback? onTap, // The onTap parameter is now optional and nullable
+}) {
+  return InkWell( // Use InkWell to handle taps
+    onTap: onTap,
+    borderRadius: BorderRadius.circular(12),
+    child: LayoutBuilder(
+      builder: (context, constraints) {
+        bool isMobile = constraints.maxWidth < 200;
+
+        double iconSize = isMobile ? 20 : 26;
+        double titleSize = isMobile ? 12 : 14;
+        double valueSize = isMobile ? 13 : 15;
+        double padding = isMobile ? 8 : 12;
+
+        return Container(
+          width: double.infinity,
+          padding: EdgeInsets.all(padding),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: color.withOpacity(0.2),
+              width: 1,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: color.withOpacity(0.08),
+                blurRadius: 10,
+                offset: const Offset(0, 4),
+              ),
+            ],
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              // Icon
+              Container(
+                padding: const EdgeInsets.all(6),
+                decoration: BoxDecoration(
+                  color: color.withOpacity(0.1),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(
+                  icon,
+                  color: color,
+                  size: iconSize,
+                ),
+              ),
+              const SizedBox(width: 10),
+
+              // Texts (title + value in column)
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: TextStyle(
+                        fontSize: titleSize,
+                        fontWeight: FontWeight.w600,
+                        color: const Color(0xFF64748B),
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      value,
+                      style: TextStyle(
+                        fontSize: valueSize,
+                        fontWeight: FontWeight.w700,
+                        color: const Color(0xFF1E293B),
+                      ),
+                      overflow: TextOverflow.ellipsis, // prevents overflow
                     ),
                   ],
                 ),
               ),
-            );
-          }
-        },
-      ),
+            ],
+          ),
+        );
+      },
     ),
   );
-  }
-// file: posconfigpage.dart
+}
 
-// ... rest of the class
-
-Widget _buildProfileView(BuildContext context) {
-  final config = _configs.first;
-  final String name = config['name'] ?? 'Unnamed POS';
-  final String address = config['shop_addrs'] ?? 'Not set';
-  final String shopCode = config['shop_code']?.toString() ?? 'Not set';
-  final double cash = (config['last_session_closing_cash'] ?? 0.0).toDouble();
-  final String shopGstNo = (config['shop_gst_no'] ?? 'Not set').toString();
-  final String shopPhoneNo = config['shop_phone_no']?.toString() ?? '-';
-  final dynamic adminIds = config['shop_admin_ids'];
-  final String shopOwnerName = (adminIds is List && adminIds.isNotEmpty && adminIds.first is Map)
-      ? (adminIds.first as Map)['name']?.toString() ?? 'Unknown'
-      : 'Unknown';
-
-  final dynamic rawDate = config['last_session_closing_date'];
-  final String date = (rawDate == false || rawDate == null || rawDate.toString() == 'false')
-      ? 'N/A'
-      : _formatDate(rawDate.toString());
-
-  // ✅ CORRECTED: Get the session state from the local configuration list.
-  final localConfig = _configs.isNotEmpty ? _configs.first : null;
-  final int localSessionState = localConfig?['current_session_state'] ?? 0;
-  final bool sessionState = localSessionState == 1;
-
-  return Padding(
-    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
-    child: Column(
+  Widget _buildStatsSection() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        // Logo and name/address section
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          crossAxisAlignment: CrossAxisAlignment.center,
+        const Text(
+          'Overview',
+          style: TextStyle(
+            fontSize: 15,
+            fontWeight: FontWeight.w800,
+            color: Color.fromARGB(255, 13, 70, 170),
+          ),
+        ),
+        const SizedBox(height: 10),
+        Column(
           children: [
-            // Logo
+            _buildStatCard(
+              icon: Icons.inventory_2_rounded,
+              title: "Total Products",
+              count: totalProducts,
+              color: const Color.fromARGB(255, 59, 14, 165),
+              destinationPage: const Productstablepage(),
+            ),
+            const SizedBox(height: 5),
+            _buildStatCard(
+              icon: Icons.people_outline,
+              title: " Customers",
+              count: totalCustomers,
+              color: const Color.fromARGB(255, 2, 145, 170),
+              destinationPage: const CustomerPage(),
+            ),
+            const SizedBox(height: 5),
+            _buildStatCard(
+              icon: Icons.shopping_cart_outlined,
+              title: "Today's Orders",
+              count: totalSalesCount,
+              color: const Color.fromARGB(255, 1, 136, 91),
+              destinationPage: const OrderListPage(),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildStatCard({
+    required IconData icon,
+    required String title,
+    required int count,
+    required Color color,
+    required Widget destinationPage,
+  }) {
+    return GestureDetector(
+      onTap: () {
+        Navigator.push(
+          context,
+          MaterialPageRoute(builder: (context) => destinationPage),
+        );
+      },
+      child: Container(
+        padding: const EdgeInsets.all(5),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: color.withOpacity(0.2),
+            width: 1,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: color.withOpacity(0.1),
+              blurRadius: 15,
+              offset: const Offset(0, 5),
+            ),
+          ],
+        ),
+        child: Row(
+          children: [
             Container(
-              padding: const EdgeInsets.all(0),
-              child: const CircleAvatar(
-                radius: 50,
-                backgroundColor: Colors.white,
-                backgroundImage: AssetImage('assets/rcslogo.png'),
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: color.withOpacity(0.1),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Icon(
+                icon,
+                color: color,
+                size: 24,
               ),
             ),
             const SizedBox(width: 16),
-            // Name and address
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  name,
-                  style: const TextStyle(fontSize: 28, fontWeight: FontWeight.bold, letterSpacing: 0.5),
-                ),
-                Text(
-                  address,
-                  style: TextStyle(color: Colors.grey[700], fontSize: 16, fontWeight: FontWeight.w500),
-                ),
-                Text(
-                  'GST No: $shopGstNo',
-                  style: const TextStyle(fontSize: 14, fontFamily: 'Arial'),
-                ),
-                Text(
-                  'Last Closed: $date',
-                  style: const TextStyle(fontSize: 14, fontFamily: 'Arial'),
-                ),
-              ],
-            ),
-          ],
-        ),
-        const SizedBox(height: 16),
-        Divider(color: Colors.grey.shade300, thickness: 1.2, height: 1),
-        const SizedBox(height: 12),
-        // POS Info section
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceAround,
-          children: [
-            _infoRow(Icons.phone, 'Phone', shopPhoneNo),
-            _infoRow(Icons.person, 'Owner', shopOwnerName),
-            _infoRow(Icons.monetization_on, 'Closing Cash', '₹${cash.toStringAsFixed(2)}'),
-          ],
-        ),
-        const SizedBox(height: 12),
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
             Expanded(
-              flex: 3,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  _buildOrderLine(context, "Total Products", totalProducts, null),
-                  _buildOrderLine(context, "Total Customers With Credit", totalCreditCustomers, null),
-                  _buildOrderLine(context, "Total Sales Today", totalSalesCount, null),
+                  Text(
+                    title,
+                    style: const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                      color: Color(0xFF64748B),
+                    ),
+                  ),
+                  const SizedBox(height: 0),
+                  Text(
+                    count.toString(),
+                    style: TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.bold,
+                      color: color,
+                    ),
+                  ),
                 ],
+              ),
+            ),
+            Icon(
+              Icons.arrow_forward_ios,
+              color: Colors.grey.shade400,
+              size: 16,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildActionButton(
+    BuildContext context,
+    Map<String, dynamic> config,
+    String shopOwnerId,
+    bool sessionState,
+  ) {
+    return Container(
+      width: double.infinity,
+      height: 40,
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          colors: sessionState
+              ? [const Color(0xFF3B82F6), const Color(0xFF1E40AF)]
+              : [const Color(0xFF10B981), const Color(0xFF059669)],
+          begin: Alignment.centerLeft,
+          end: Alignment.centerRight,
+        ),
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: [
+          BoxShadow(
+            color: (sessionState ? const Color(0xFF3B82F6) : const Color(0xFF10B981))
+                .withOpacity(0.3),
+            blurRadius: 15,
+            offset: const Offset(0, 8),
+          ),
+        ],
+      ),
+      child: ElevatedButton(
+        onPressed: () async {
+          final bool isSessionOpen = sessionState;
+          if (isSessionOpen) {
+            Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (context) => HomePage(
+                  shopCode: config['shop_code']?.toString() ?? '',
+                  posConfig: config,
+                  shopOwnerId: shopOwnerId,
+                  posId: config['id'],
+                  sessionState: true,
+                ),
+              ),
+            );
+          } else {
+            final didOpen = await showDialog<bool>(
+              context: context,
+              builder: (_) => OpenSessionDialog(
+                posId: config['id'],
+                sessionState: false,
+              ),
+            );
+            if (didOpen == true) {
+              await fetchPOSConfigs();
+              setState(() {});
+            }
+          }
+        },
+        style: ElevatedButton.styleFrom(
+          backgroundColor: Colors.transparent,
+          foregroundColor: Colors.white,
+          shadowColor: Colors.transparent,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+          ),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(
+              sessionState ? Icons.play_arrow : Icons.power_settings_new,
+              size: 24,
+            ),
+            const SizedBox(width: 12),
+            Text(
+              sessionState ? 'Continue Selling' : 'Start Billing',
+              style: const TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.bold,
+                letterSpacing: 0.5,
               ),
             ),
           ],
         ),
-        const SizedBox(height: 10),
-        // The conditional button
-        ElevatedButton(
-          onPressed: () async {
-            final bool isSessionOpen = sessionState;
-
-            if (isSessionOpen) {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (context) => HomePage(
-                    shopCode: config['shop_code'] ?? '', 
-                    posConfig: config,
-                    posId: config['id'],
-                    sessionState: true,
-                  ),
-                ),
-              );
-            } else {
-              final didOpen = await showDialog<bool>(
-                context: context,
-                builder: (_) => OpenSessionDialog(
-                  posId: config['id'],
-                  sessionState: false,
-                ),
-              );
-
-              if (didOpen == true) {
-                // Reload POS configs to reflect new state and session ID
-                await fetchPOSConfigs();
-                setState(() {});
-              }
-            }
-          },
-          style: ElevatedButton.styleFrom(
-            padding: const EdgeInsets.symmetric(horizontal: 30, vertical: 19),
-            backgroundColor: sessionState // ✅ Check the local sessionState variable
-                ? const Color.fromARGB(255, 20, 98, 161) // Blue when open
-                : const Color.fromARGB(255, 10, 110, 14), // Green when closed
-            foregroundColor: Colors.white,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-            textStyle: const TextStyle(
-                fontSize: 18, fontWeight: FontWeight.w500, fontFamily: "Arial"),
-          ),
-          child: Text(
-            sessionState // ✅ Check the local sessionState variable
-                ? 'Continue Selling'
-                : 'Start Billing',
-          ),
-        ),
-      ],
-    ),
-  );
-}
-  
-
-Widget _infoRow(IconData icon, String label, String value) => Padding(
-  padding: const EdgeInsets.symmetric(vertical: 8.0, horizontal: 0.0),
-  child: Column(
-    mainAxisAlignment: MainAxisAlignment.center,
-    children: [
-      Icon(icon, color: Colors.green[600], size: 28),
-      const SizedBox(height: 8),
-      Text(
-        label,
-        style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 16),
       ),
-      const SizedBox(height: 4),
-      Text(
-        value,
-        style: const TextStyle(fontSize: 15, color: Colors.black87),
-      ),
-    ],
-  ),
-);
-
-Widget _buildOrderLine(BuildContext context, String item, int qty, double? price) {
-  IconData iconData;
-  Color iconColor;
-  Color iconBgColor;
-  Widget? destinationPage;
-
-  if (item.toLowerCase().contains('product')) {
-    iconData = Icons.inventory_2_rounded;
-    iconColor = Colors.white;
-    iconBgColor = Colors.green;
-    destinationPage = const Productstablepage();
-  } else if (item.toLowerCase().contains('credits')) {
-    iconData = Icons.person;
-    iconColor = Colors.white;
-    iconBgColor = Colors.green;
-    destinationPage = const CreditCustomersPage();
-  } else if (item.toLowerCase().contains('sales')) {
-    iconData = Icons.shopping_cart;
-    iconColor = Colors.white;
-    iconBgColor = Colors.green;
-    destinationPage = const OrderListPage();
-  } else {
-    iconData = Icons.info;
-    iconColor = Colors.white;
-    iconBgColor = Colors.grey;
+    );
   }
 
-  Widget iconCircle = Container(
-    width: 40,
-    height: 40,
-    decoration: BoxDecoration(
-      color: iconBgColor,
-      shape: BoxShape.circle,
-    ),
-    child: Center(
-      child: Icon(
-        iconData,
-        color: iconColor,
-        size: 20,
-      ),
-    ),
-  );
-
-  return GestureDetector(
-    onTap: () {
-      if (destinationPage != null) {
-        Navigator.push(
-          context,
-          MaterialPageRoute(builder: (context) => destinationPage!),
-        );
-      }
-    },
-    child: Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-      margin: const EdgeInsets.symmetric(vertical: 3),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(12),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.1),
-            blurRadius: 8,
-            offset: const Offset(0, 4),
-          ),
-        ],
-      ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Row(
-            children: [
-              iconCircle,
-              const SizedBox(width: 12),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    item,
-                    style: const TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w600,
-                      fontFamily: 'Arial',
-                      color: Color(0xFF4B4B7C),
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    '$qty ',
-                    style: const TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w800,
-                      fontFamily: 'Arial',
-                      color: Color(0xFF4B4B7C),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-          const Icon(
-            Icons.arrow_forward,
-            color: Color.fromARGB(255, 29, 29, 29),
-            size: 20,
-          ),
-        ],
-      ),
-    
-    
-    ),
-    
-  );
-}
-
- 
   Widget _buildErrorWidget() {
     return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24.0),
+      child: Container(
+        margin: const EdgeInsets.all(24.0),
+        padding: const EdgeInsets.all(32.0),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(20),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.red.withOpacity(0.1),
+              blurRadius: 20,
+              offset: const Offset(0, 10),
+            ),
+          ],
+        ),
         child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
+          mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.error_outline, color: Colors.red.shade700, size: 80),
-            const SizedBox(height: 20),
+            Container(
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                color: Colors.red.shade50,
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: Icon(
+                Icons.error_outline,
+                color: Colors.red.shade600,
+                size: 64,
+              ),
+            ),
+            const SizedBox(height: 24),
+            Text(
+              'Oops! Something went wrong',
+              style: TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.bold,
+                color: Colors.grey.shade800,
+              ),
+            ),
+            const SizedBox(height: 12),
             Text(
               _errorMessage ?? 'An unknown error occurred.',
               textAlign: TextAlign.center,
               style: TextStyle(
-                fontSize: 18,
-                color: Colors.grey.shade700,
-                fontWeight: FontWeight.w500,
+                fontSize: 16,
+                color: Colors.grey.shade600,
+                height: 1.4,
               ),
             ),
-            const SizedBox(height: 30),
-            ElevatedButton.icon(
-              onPressed: fetchPOSConfigs,
-              icon: const Icon(Icons.refresh),
-              label: const Text('Try Again'),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF185A9D),
-                foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(horizontal: 25, vertical: 12),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            const SizedBox(height: 32),
+            Container(
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  colors: [Color(0xFFEF4444), Color(0xFFDC2626)],
+                ),
+                borderRadius: BorderRadius.circular(12),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.red.withOpacity(0.3),
+                    blurRadius: 15,
+                    offset: const Offset(0, 5),
+                  ),
+                ],
+              ),
+              child: ElevatedButton.icon(
+                onPressed: fetchPOSConfigs,
+                icon: const Icon(Icons.refresh, color: Colors.white),
+                label: const Text(
+                  'Try Again',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.transparent,
+                  shadowColor: Colors.transparent,
+                  padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 16),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
               ),
             ),
           ],
@@ -615,32 +1341,87 @@ Widget _buildOrderLine(BuildContext context, String item, int qty, double? price
 
   Widget _buildNoConfigsWidget() {
     return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24.0),
+      child: Container(
+        margin: const EdgeInsets.all(24.0),
+        padding: const EdgeInsets.all(32.0),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(20),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.blue.withOpacity(0.1),
+              blurRadius: 20,
+              offset: const Offset(0, 10),
+            ),
+          ],
+        ),
         child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
+          mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.info_outline, color: Colors.blueGrey.shade400, size: 80),
-            const SizedBox(height: 20),
+            Container(
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                color: Colors.blue.shade50,
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: Icon(
+                Icons.info_outline,
+                color: Colors.blue.shade600,
+                size: 64,
+              ),
+            ),
+            const SizedBox(height: 24),
+            Text(
+              'No Configuration Found',
+              style: TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.bold,
+                color: Colors.grey.shade800,
+              ),
+            ),
+            const SizedBox(height: 12),
             Text(
               'No POS configurations found.\nPlease check your Odoo setup or try refreshing.',
               textAlign: TextAlign.center,
               style: TextStyle(
-                fontSize: 18,
-                color: Colors.grey.shade700,
-                fontWeight: FontWeight.w500,
+                fontSize: 16,
+                color: Colors.grey.shade600,
+                height: 1.4,
               ),
             ),
-            const SizedBox(height: 30),
-            ElevatedButton.icon(
-              onPressed: fetchPOSConfigs,
-              icon: const Icon(Icons.refresh),
-              label: const Text('Refresh'),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color.fromARGB(255, 1, 139, 82),
-                foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(horizontal: 25, vertical: 12),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            const SizedBox(height: 32),
+            Container(
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  colors: [Color(0xFF10B981), Color(0xFF059669)],
+                ),
+                borderRadius: BorderRadius.circular(12),
+                boxShadow: [
+                  BoxShadow(
+                    color: const Color(0xFF10B981).withOpacity(0.3),
+                    blurRadius: 15,
+                    offset: const Offset(0, 5),
+                  ),
+                ],
+              ),
+              child: ElevatedButton.icon(
+                onPressed: fetchPOSConfigs,
+                icon: const Icon(Icons.refresh, color: Colors.white),
+                label: const Text(
+                  'Refresh',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.transparent,
+                  shadowColor: Colors.transparent,
+                  padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 16),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
               ),
             ),
           ],

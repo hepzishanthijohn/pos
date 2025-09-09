@@ -48,19 +48,25 @@ class Customersqlitehelper {
 
     print("✅ customers table created (if not exists)");
   }
- Future<void> insertCustomers(List<Map<String, dynamic>> customers) async {
-    final now = DateTime.now().toIso8601String();
-    _db!.execute('BEGIN TRANSACTION;');
-    try {
-      for (final customer in customers) {
-        await upsertCustomer(customer, now);
-      }
-      _db!.execute('COMMIT;');
-    } catch (e) {
-      _db!.execute('ROLLBACK;');
-      rethrow;
+
+Future<void> insertCustomers(List<Map<String, dynamic>> customers) async {
+  if (_db == null) throw Exception("DB not initialized");
+  final now = DateTime.now().toIso8601String();
+
+  // Start transaction
+  _db!.execute('BEGIN TRANSACTION;');
+  try {
+    for (final customer in customers) {
+      await upsertCustomer(customer, now); // If upsertCustomer is async, use await!
+      // If upsertCustomer is not async, remove await.
     }
+    _db!.execute('COMMIT;');
+  } catch (e) {
+    _db!.execute('ROLLBACK;');
+    rethrow;
   }
+}
+
 Future<void> syncCustomersFromServer(String apiUrl, String sessionId) async {
   try {
     final response = await http.get(

@@ -1,24 +1,15 @@
+
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'dart:async';
-
 import 'package:flutter/services.dart';
 import 'package:hive/hive.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:http/http.dart' as http;
-import 'package:rcspos/components/snackbar_helper.dart';
-import 'package:rcspos/data/customerdata.dart';
 import 'package:rcspos/localdb/customersqlitehelper.dart';
-import 'package:rcspos/screens/customerpage.dart';
 import 'package:rcspos/utils/urls.dart'; // Ensure this path is correct
 
-import 'dart:convert';
-import 'dart:io';
-import 'package:flutter/material.dart';
-import 'package:connectivity_plus/connectivity_plus.dart';
-import 'package:hive/hive.dart';
-import 'package:http/http.dart' as http;
 
 class CreateCustomerPage extends StatefulWidget {
   const CreateCustomerPage({super.key});
@@ -129,69 +120,18 @@ class _CreateCustomerPageState extends State<CreateCustomerPage> {
 
     debugPrint("✅ Session ID: $sessionId");
 
-    syncUnsyncedCustomers();
+    // syncUnsyncedCustomers();
     listenToConnectivityChanges();
   }
 
   void listenToConnectivityChanges() {
     Connectivity().onConnectivityChanged.listen((result) {
       if (result != ConnectivityResult.none) {
-        syncUnsyncedCustomers();
+        // syncUnsyncedCustomers();
       }
     });
   }
 
-  Future<void> syncUnsyncedCustomers() async {
-
-    final unsyncedCustomers = customerHelper.fetchUnsyncedCustomers();
-
-    final box = await Hive.openBox('login');
-    final rawSession = box.get('session_id');
-
-    if (rawSession == null || (rawSession as String).trim().isEmpty) {
-      debugPrint("❌ No session ID available for posting order.");
-      return;
-    }
-
-    final sessionId = rawSession.startsWith('session_id=')
-        ? rawSession
-        : 'session_id=$rawSession';
-
-    // print("🟡 Unsynced Customers:");
-    for (var customer in unsyncedCustomers) {
-      print(customer);
-    }
-
-    for (var customer in unsyncedCustomers) {
-      try {
-        final response = await http.post(
-          Uri.parse('$baseurl/mobile/create_customers'),
-          headers: {
-            'Content-Type': 'application/json',
-            'Accept': 'application/json',
-            HttpHeaders.cookieHeader: sessionId,
-          },
-          body: jsonEncode({'params': customer}),
-        );
-
-        if (response.statusCode == 200) {
-          final localId = customer['id'];
-          final remoteId = customer['remote_id'];
-
-          if (localId != null && localId is int) {
-            await customerHelper.markCustomerAsSynced(localId, remoteId is int ? remoteId : null);
-            print("✅ Customer $localId synced");
-          } else {
-            print("⚠️ Skipping sync update — invalid localId: $localId");
-          }
-        } else {
-          print("❌ Failed to sync customer ${customer['remote_id']}: ${response.statusCode} - ${response.body}");
-        }
-      } catch (e, stack) {
-        print("❌ Exception syncing customer ${customer['remote_id']}: $e\n$stack");
-      }
-    }
-  }
 
   Future<bool> isOnline() async {
     var connectivityResult = await Connectivity().checkConnectivity();
@@ -199,7 +139,7 @@ class _CreateCustomerPageState extends State<CreateCustomerPage> {
   }
 
   Future<bool> postCustomerToServer(Map<String, dynamic> customer) async {
-    final url = '$baseurl/mobile/create_customers';
+    
 
     try {
       final box = await Hive.openBox('login');
@@ -233,6 +173,9 @@ class _CreateCustomerPageState extends State<CreateCustomerPage> {
     'reason': reasonController.text.trim(),
   }
 };
+print('Customer Data Map Before Encoding: $customerData');
+print('Posting customer data: ${jsonEncode(customerData)}');
+
 
 final response = await http.post(
   Uri.parse('$baseurl/mobile/create_customers'),
@@ -240,12 +183,18 @@ final response = await http.post(
     HttpHeaders.cookieHeader: sessionId,
     HttpHeaders.contentTypeHeader: 'application/json',
   },
-  body: jsonEncode(customerData), // ✅ send object, not list
+  body: jsonEncode(customerData),
 );
+
 
 
       if (response.statusCode == 200) {
         final responseData = jsonDecode(response.body);
+
+        print('Response status: ${response.statusCode}');
+print('Response body: ${response.body}');
+
+
         print('responseData: ${responseData}');
         print('CustomerData: ${jsonEncode(customerData)}');
         
@@ -429,7 +378,7 @@ final response = await http.post(
 
       if (connectivityResult != ConnectivityResult.none) {
         debugPrint('Device is online. Attempting to sync all unsynced customers.');
-        await syncUnsyncedCustomers();
+        // await syncUnsyncedCustomers();
         await postCustomerToServer(customerData);
       }
     }

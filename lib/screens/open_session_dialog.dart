@@ -1,18 +1,19 @@
-// lib/components/open_session_dialog.dart
+
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart'; // For FilteringTextInputFormatter
+import 'package:flutter/services.dart'; 
 import 'package:intl/intl.dart';
+import 'package:rcspos/localdb/OpenSessionSQLiteHelper.dart';
 import 'package:rcspos/localdb/posconfigsqlitehelper.dart';
 import 'package:rcspos/screens/home.dart';
 
 
 class OpenSessionDialog extends StatefulWidget {
   final bool sessionState; 
-  final int posId; // Add POS ID to identify the specific POS config
+  final int posId; 
 
   const OpenSessionDialog({
     super.key,
-    required this.posId, // Required POS ID for the specific POS config
+    required this.posId, 
     required this.sessionState,
   });
 
@@ -33,7 +34,7 @@ class _OpenSessionDialogState extends State<OpenSessionDialog> {
   @override
   void initState() {
     super.initState();
-    _openingCashController.text = '0.00'; // Default opening cash
+    _openingCashController.text = '0.00'; 
   }
 
   @override
@@ -44,7 +45,6 @@ class _OpenSessionDialogState extends State<OpenSessionDialog> {
   }
 
 Future<void> _submitOpeningSession() async {
-
   final double openingCash = double.tryParse(_openingCashController.text) ?? 0.0;
   final String openingNotes = _openingNotesController.text;
 
@@ -52,13 +52,31 @@ Future<void> _submitOpeningSession() async {
   print("Opening Cash: ${_currencyFormat.format(openingCash)}");
   print("Opening Notes: $openingNotes");
 
+  // Generate or retrieve a session ID for this open session (you can adjust this)
+  // For example, using timestamp string:
+  String sessionId = DateTime.now().toIso8601String();
+
+  // Store opening session data locally in SQLite
+  await OpenSessionSQLiteHelper.instance.insertOpenSession(
+    posId: widget.posId,
+    sessionId: sessionId,
+    openingCash: openingCash,
+    notes: openingNotes,
+    openedAt: sessionId,
+    sessionState: 1,
+    synced: 0,
+  );
+
+  print("✅ Local session opened for POS ID: ${widget.posId}, Session ID: $sessionId");
+
+  // Update POS config session info if needed
   await posConfigSQLiteHelper.instance.openNewSessionLocally(widget.posId);
-  print("✅ Local session opened for POS ID: ${widget.posId}");
+
   final updatedConfig = await posConfigSQLiteHelper.instance.getConfigById(widget.posId);
-  final sessionId = updatedConfig?['session_id'] as String?;
   final shopCode = updatedConfig?['shop_code']?.toString() ?? 'SHOP';
 
   if (!mounted) return;
+
   Navigator.pushReplacement(
     context,
     MaterialPageRoute(
@@ -72,6 +90,8 @@ Future<void> _submitOpeningSession() async {
     ),
   );
 }
+
+
   @override
   Widget build(BuildContext context) {
     final screenWidth = MediaQuery.of(context).size.width;

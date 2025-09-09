@@ -92,41 +92,6 @@ class _OrderListPageState extends State<OrderListPage> {
         }
       });
   }
-void _showOrderDetailsDialog(BuildContext context, Map<String, dynamic> order) {
-  showDialog(
-    context: context,
-    builder: (context) => AlertDialog(
-      title: Text("Order #${order['order_id']}"),
-      content: SingleChildScrollView(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _buildDetailRow("Customer Name", order['customer_name']),
-            _buildDetailRow("Phone", order['customer_phone']),
-            _buildDetailRow("Total Amount", order['total'].toString()),
-            _buildDetailRow("Tax", order['tax'].toString()),
-            _buildDetailRow("Payment Method", order['payment_method']),
-            _buildDetailRow("Paid Amount", order['paid_amount'].toString()),
-            _buildDetailRow("Change Amount", order['change_amount'].toString()),
-            _buildDetailRow("Discount", order['discount'].toString()),
-            _buildDetailRow(
-              "Date",
-              DateFormat('yyyy-MM-dd HH:mm:ss').format(
-                DateTime.parse(order['date'] ?? order['timestamp']),
-              ),
-            ),
-          ],
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text("Close"),
-        ),
-      ],
-    ),
-  );
-}
 
   Future<void> _pickStartDate() async {
     final picked = await showDatePicker(
@@ -314,10 +279,17 @@ void _showOrderDetailsDialog(BuildContext context, Map<String, dynamic> order) {
   }
 
   @override
-  void initState() {
-    super.initState();
-    _fetchOrders();
-  }
+ @override
+void initState() {
+  super.initState();
+
+  final now = DateTime.now();
+  _startDate = DateTime(now.year, now.month, now.day);
+  _endDate = _startDate;
+
+  _fetchOrders();
+}
+
 
   Future<void> _fetchOrders() async {
     final orders = await OrderSQLiteHelper().getAllOrders();
@@ -498,9 +470,10 @@ void _showOrderDetailsDialog(BuildContext context, Map<String, dynamic> order) {
                           headingRowColor: MaterialStateColor.resolveWith(
                             (states) => const Color.fromARGB(255, 8, 72, 150),
                           ),
-                          columnSpacing: 30,
+                          columnSpacing: 10,
                           sortColumnIndex: _sortColumnIndex,
                           sortAscending: _sortAscending,
+                           showCheckboxColumn: false,
                           columns: [
                             DataColumn(
                               label: Text('S.No', style: _headerStyle),
@@ -509,16 +482,15 @@ void _showOrderDetailsDialog(BuildContext context, Map<String, dynamic> order) {
                               label: Text('Order ID', style: _headerStyle),
                               onSort: (columnIndex, ascending) => _onSort(columnIndex, ascending),
                             ),
+                           
                             DataColumn(
-                              label: Text('Total', style: _headerStyle),
-                              numeric: true,
-                              onSort: (columnIndex, ascending) => _onSort(columnIndex, ascending),
-                            ),
-                            DataColumn(
-                              label: Text('GST', style: _headerStyle),
-                              numeric: true,
-                              onSort: (columnIndex, ascending) => _onSort(columnIndex, ascending),
-                            ),
+  label: Align(
+    alignment: Alignment.centerLeft, // 👈 aligns at start
+    child: Text('GST', style: _headerStyle),
+  ),
+  onSort: (columnIndex, ascending) => _onSort(columnIndex, ascending),
+),
+
                             DataColumn(
                               label: Text('Customer', style: _headerStyle),
                               onSort: (columnIndex, ascending) => _onSort(columnIndex, ascending),
@@ -531,29 +503,34 @@ void _showOrderDetailsDialog(BuildContext context, Map<String, dynamic> order) {
                               label: Text('Mode', style: _headerStyle),
                               onSort: (columnIndex, ascending) => _onSort(columnIndex, ascending),
                             ),
-                            DataColumn(
-                              label: Text('Cash', style: _headerStyle),
-                              numeric: true,
-                              onSort: (columnIndex, ascending) => _onSort(columnIndex, ascending),
-                            ),
-                            DataColumn(
-                              label: Text('Bank', style: _headerStyle),
-                              numeric: true,
-                              onSort: (columnIndex, ascending) => _onSort(columnIndex, ascending),
-                            ),
-                            DataColumn(
-                              label: Text('Card', style: _headerStyle),
-                              numeric: true,
-                              onSort: (columnIndex, ascending) => _onSort(columnIndex, ascending),
-                            ),
+                             DataColumn(
+                       label: Align(
+    alignment: Alignment.centerLeft, // 👈 aligns at start
+    child: Text('Total', style: _headerStyle),
+    
+  ),
+
+  onSort: (columnIndex, ascending) => _onSort(columnIndex, ascending),     ),
+                            // DataColumn(
+                            //   label: Text('Cash', style: _headerStyle),
+                            //   numeric: true,
+                            //   onSort: (columnIndex, ascending) => _onSort(columnIndex, ascending),
+                            // ),
+                            // DataColumn(
+                            //   label: Text('Bank', style: _headerStyle),
+                            //   numeric: true,
+                            //   onSort: (columnIndex, ascending) => _onSort(columnIndex, ascending),
+                            // ),
+                            // DataColumn(
+                            //   label: Text('Card', style: _headerStyle),
+                            //   numeric: true,
+                            //   onSort: (columnIndex, ascending) => _onSort(columnIndex, ascending),
+                            // ),
                             DataColumn(
                               label: Text('Time', style: _headerStyle),
                               onSort: (columnIndex, ascending) => _onSort(columnIndex, ascending),
                             ),
-                             DataColumn(
-                              label: Text('Actions', style: _headerStyle),
-                              
-                            ),
+                            
                           ],
                           rows: _paginatedOrders.asMap().entries.map((entry) {
                             final int rowIndex = entry.key; // Index within _paginatedOrders
@@ -577,39 +554,34 @@ void _showOrderDetailsDialog(BuildContext context, Map<String, dynamic> order) {
                               }
                             }
 
-                            return DataRow(
+                          return DataRow(
+  onSelectChanged: (selected) {
+    if (selected == true) {
+      final orderId = order['order_id'].toString();
+      debugPrint("🛒 Navigating to PurchaseDetailsPage for Order ID: $orderId");
+
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (context) => PurchaseDetailsPage(orderId: orderId),
+        ),
+      );
+    }
+  },
                               cells: [
                                 DataCell(Text(serialNumber.toString())),
                                 DataCell(Text(order['order_id']?.toString() ?? '')),
-                                DataCell(Text('₹${(order['total'] ?? 0.0).toStringAsFixed(2)}')),
+                              
                                 DataCell(Text('₹${(order['tax'] ?? 0.0).toStringAsFixed(2)}')),
                                 DataCell(Text(order['customer_name']?.toString() ?? '')),
                                 DataCell(Text(order['customer_phone']?.toString() ?? '')),
                                 DataCell(Text(order['payment_method']?.toString() ?? '')),
+                                DataCell(Text('₹${(order['total'] ?? 0.0).toStringAsFixed(2)}')),
                                 // Infer paid amounts based on payment_method
-                                DataCell(Text('₹${order['payment_method'] == 'Cash' ? (order['paid_amount'] ?? 0.0).toStringAsFixed(2) : '0.00'}')),
-                                DataCell(Text('₹${order['payment_method'] == 'Bank' ? (order['paid_amount'] ?? 0.0).toStringAsFixed(2) : '0.00'}')),
-                                DataCell(Text('₹${order['payment_method'] == 'Card' ? (order['paid_amount'] ?? 0.0).toStringAsFixed(2) : '0.00'}')),
+                                // DataCell(Text('₹${order['payment_method'] == 'Cash' ? (order['paid_amount'] ?? 0.0).toStringAsFixed(2) : '0.00'}')),
+                                // DataCell(Text('₹${order['payment_method'] == 'Bank' ? (order['paid_amount'] ?? 0.0).toStringAsFixed(2) : '0.00'}')),
+                                // DataCell(Text('₹${order['payment_method'] == 'Card' ? (order['paid_amount'] ?? 0.0).toStringAsFixed(2) : '0.00'}')),
                                 DataCell(Text(formattedTimestamp)),
-                                DataCell(Row(children: [const SizedBox(width: 8),
-IconButton(
-  icon: const Icon(Icons.visibility),
-  tooltip: 'View',
- onPressed: () {
-  final orderId = order['order_id'].toString();
-  debugPrint("🛒 Navigating to PurchaseDetailsPage for Order ID: $orderId");
-
-  Navigator.push(
-    context,
-    MaterialPageRoute(
-      builder: (context) => PurchaseDetailsPage(orderId: orderId),
-    ),
-  );
-},
-
-)
-
-],),),
 
                               ],
                             );

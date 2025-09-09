@@ -30,7 +30,11 @@ class _PaymentOptionTileState extends State<PaymentOptionTile> {
     setState(() {
       isChecked = value ?? false;
       isExpanded = isChecked;
-      if (!isChecked) {
+      if (isChecked) {
+        // Pre-fill with total amount when checked
+        _amountController.text = widget.totalAmount.toStringAsFixed(2);
+        widget.onAmountChanged(widget.totalAmount);
+      } else {
         _amountController.clear();
         widget.onAmountChanged(0.0);
       }
@@ -60,8 +64,8 @@ class _PaymentOptionTileState extends State<PaymentOptionTile> {
             Expanded(
               child: Text(widget.title, style: const TextStyle(fontSize: 16)),
             ),
-            Text('₹${widget.totalAmount.toStringAsFixed(2)}',
-                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            // Text('₹${widget.totalAmount.toStringAsFixed(2)}',
+            //     style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
             IconButton(
               icon: Icon(
                 isExpanded ? Icons.keyboard_arrow_up : Icons.keyboard_arrow_down,

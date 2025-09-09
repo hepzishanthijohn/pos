@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart'; // For FilteringTextInputFormatter
 import 'package:intl/intl.dart';
+import 'package:rcspos/localdb/CloseSessionSqliteHelper.dart';
 
 import 'package:rcspos/localdb/orders_sqlite_helper.dart'; // Import your helper
 import 'package:rcspos/localdb/posconfigsqlitehelper.dart';
@@ -12,10 +13,12 @@ class CloseSessionDialog extends StatefulWidget {
 final bool sessionState; 
   final int posId; // Add POS ID to identify the specific POS config
   final String sessionId; 
+  final String shop_owner_name;
 
   const CloseSessionDialog({
     super.key,
     required this.sessionState,
+    required this.shop_owner_name,
     required this.sessionId,
     required this.posId, // Add POS ID to identify the specific POS config
   });
@@ -32,8 +35,9 @@ class _CloseSessionDialogState extends State<CloseSessionDialog> {
   double _expectedCash = 0.0;
   double _expectedBank = 0.0;
   double _expectedCard = 0.0;
+  double _expectedCustomerAccount = 0.0;
   int _todaysOrderCount = 0;
-
+double _todaysSubtotal = 0.0;
   double _countedCash = 0.0;
   double _difference = 0.0;
 
@@ -43,14 +47,19 @@ class _CloseSessionDialogState extends State<CloseSessionDialog> {
     decimalDigits: 2,
   );
 
-  @override
-  void initState() {
-    super.initState();
-    _countedCashController.text = '0.00';
-    _fetchTodaysExpectedTotals();
-    _countedCashController.addListener(_updateDifference);
-  }
-
+@override
+void initState() {
+  super.initState();
+   print("Session Id:${widget.sessionId}");
+  _countedCashController.text = '0.00';
+  _fetchTodaysExpectedTotals();
+  OrderSQLiteHelper().getTodaysSubtotal().then((subtotal) {
+    setState(() {
+      _todaysSubtotal = subtotal;
+    });
+  });
+  _countedCashController.addListener(_updateDifference);
+}
   @override
   void dispose() {
     _countedCashController.removeListener(_updateDifference);
@@ -60,18 +69,27 @@ class _CloseSessionDialogState extends State<CloseSessionDialog> {
   }
 
   Future<void> _fetchTodaysExpectedTotals() async {
-    final totals = await OrderSQLiteHelper().getTodaysPaymentMethodTotals();
+  final totals = OrderSQLiteHelper().getTodaysPaymentMethodTotalsForSession(widget.sessionId);
 
-    setState(() {
-      _expectedCash = totals['cash'] ?? 0.0;
-      _expectedBank = totals['bank'] ?? 0.0;
-      _expectedCard = totals['card'] ?? 0.0;
-      _expectedTotalOrdersAmount = totals['totalOrdersAmount'] ?? 0.0;
-      _todaysOrderCount = totals['totalOrdersCount'] ?? 0;
+  // Print the full map and breakdown for debug purposes
+  print('Session Payment Totals for sessionId ${widget.sessionId}: $totals');
+  print('Cash payments: ₹${totals['cash']}');
+  print('Bank payments: ₹${totals['bank']}');
+  print('Card payments: ₹${totals['card']}');
+  print('Customer Account payments: ₹${totals['customer account']}');
+  print('Total Orders Amount: ₹${totals['totalOrdersAmount']}');
+  print('Total Orders Count: ${totals['totalOrdersCount']}');
 
-      _updateDifference();
-    });
-  }
+  setState(() {
+    _expectedCash = totals['cash'] ?? 0.0;
+    _expectedBank = totals['bank'] ?? 0.0;
+    _expectedCard = totals['card'] ?? 0.0;
+    _expectedCustomerAccount = totals['customer account'] ?? 0.0;
+    _expectedTotalOrdersAmount = totals['totalOrdersAmount'] ?? 0.0;
+    _todaysOrderCount = totals['totalOrdersCount'] ?? 0;
+    _updateDifference();
+  });
+}
 
   void _updateDifference() {
     final countedValue = double.tryParse(_countedCashController.text) ?? 0.0;
@@ -93,6 +111,21 @@ void _submitSessionClose() async {
   print("Counted Cash: ${_currencyFormat.format(finalCountedCash)}");
   print("Difference: ${_currencyFormat.format(_difference)}");
   print("Closing Notes: $closingNotes");
+
+  // Store the closed session locally
+await CloseSessionSQLiteHelper.instance.insertCloseSession(
+  posId: widget.posId,
+  sessionId: widget.sessionId,
+  closedBy: widget.shop_owner_name, // <-- ADD THIS PARAMETER
+  expectedCash: _expectedCash,
+  countedCash: finalCountedCash,
+  cashDifference: finalCountedCash - _expectedCash,
+  expectedBank: _expectedBank,
+  expectedCard: _expectedCard,
+  totalSalesAmount: _expectedTotalOrdersAmount,
+  totalOrdersCount: _todaysOrderCount,
+  notes: closingNotes,
+);
 
   // Update session state to 0 (closed) for this posId
   await posConfigSQLiteHelper.instance.updateSessionState(widget.posId, 0);
@@ -126,13 +159,14 @@ void _submitSessionClose() async {
                   ),
                   const SizedBox(height: 10),
                   Text(
-                    'Total $_todaysOrderCount orders: ${_currencyFormat.format(_expectedTotalOrdersAmount)}',
-                    style: TextStyle(
-                      fontSize: 17,
-                      color: Colors.grey[700],
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
+  'Total $_todaysOrderCount orders (subtotal): ${_currencyFormat.format(_todaysSubtotal)}',
+  style: TextStyle(
+    fontSize: 17,
+    color: Colors.grey[700],
+    fontWeight: FontWeight.w500,
+  ),
+),
+
                   const Divider(height: 28, thickness: 1, color: Color(0xFFE0E0E0)),
                 ],
               ),
@@ -213,7 +247,7 @@ void _submitSessionClose() async {
                     // Customer Account Row
                     _buildPaymentRow(
                       paymentMethod: 'Customer Account',
-                      expectedAmount: _expectedCard,
+                      expectedAmount: _expectedCustomerAccount,
                       isCash: false,
                     ),
                     const SizedBox(height: 5),

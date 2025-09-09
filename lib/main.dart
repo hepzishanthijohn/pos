@@ -4,6 +4,9 @@ import 'package:flutter/material.dart';
 import 'package:hive/hive.dart';
 import 'package:hive_flutter/hive_flutter.dart'; // 👈 for web-safe init
 import 'package:path_provider/path_provider.dart'; // desktop/mobile only
+import 'package:rcspos/localdb/CategorySQLiteHelper.dart';
+import 'package:rcspos/localdb/CloseSessionSqliteHelper.dart';
+import 'package:rcspos/localdb/PaymentMethodSQLiteHelper.dart';
 
 import 'package:rcspos/localdb/customersqlitehelper.dart';
 import 'package:rcspos/localdb/localshopsqlitehelper.dart';
@@ -29,15 +32,26 @@ void main() async {
   debugPrint("🗂 Purchase Database Path: $path");
   debugPrint("🗂 localprice db Path: $localpricedbpath");
  
+
+
   // await localpricedbpath.deleteLocalPricesDb();
   //  await ProductSQLiteHelper().clearProducts();
 //  await posConfigSQLiteHelper.instance.deleteDatabaseFile();
-// await posConfigSQLiteHelper.instance.database;
+await posConfigSQLiteHelper.instance.database;
   final dbpath =await posConfigSQLiteHelper.instance.getDatabasePath();
   debugPrint('posconfig dbpath: $dbpath');
   //  await Customersqlitehelper.instance.clearCustomersTable();
 
+await PaymentMethodSQLiteHelper.instance.init();
+final paymentpath = PaymentMethodSQLiteHelper.instance.dbpath;
+print('Database path: $paymentpath');
 
+final dbPath = await CloseSessionSQLiteHelper.instance.getDbPath();
+print('Close session DB path: $dbPath');
+
+
+final categorypath = await CategorySQLiteHelper().getDatabasePath();
+print('Category DB path: $categorypath');
 // final purchaseDb = PurchaseDBHelper();
 // await purchaseDb.deleteAllPurchases();
 
@@ -45,7 +59,8 @@ void main() async {
 // await orderDb.init(); // Only if not already initialized
 // orderDb.deleteAllOrders();
 
-
+// await CloseSessionSQLiteHelper.instance.deleteDatabaseFile();
+// await OrderSQLiteHelper().deleteDatabaseFile();
 //  await InvoiceDBHelper().deleteExistingDatabase();
 //  await InvoiceDBHelper().database;
 //  debugPrint("✅ Invoice database recreated successfully.");

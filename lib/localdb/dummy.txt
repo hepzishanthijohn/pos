@@ -346,3 +346,97 @@ class OrderSQLiteHelper {
 }
 
 }
+
+    Shader linearGradient = const LinearGradient(
+  colors: <Color>[
+    Color.fromARGB(255, 228, 175, 3), // rich gold
+    Color.fromARGB(255, 250, 173, 6), // bright shiny gold
+    Color.fromARGB(255, 233, 171, 55), // soft highlight
+  ],
+).createShader(const Rect.fromLTWH(0.0, 0.0, 200.0, 70.0));
+import 'package:flutter/material.dart';
+import 'package:rcspos/screens/loginpage.dart';
+import 'package:rcspos/offlinelineNote.dart';
+import 'package:connectivity_plus/connectivity_plus.dart';
+
+class SplashScreen extends StatefulWidget {
+  const SplashScreen({super.key});
+
+  @override
+  State<SplashScreen> createState() => _SplashScreenState();
+}
+
+class _SplashScreenState extends State<SplashScreen> {
+  @override
+  void initState() {
+    super.initState();
+    _navigateToHome();
+  }
+
+  Future<void> _navigateToHome() async {
+    await Future.delayed(const Duration(seconds: 3)); // Splash duration
+    if (!mounted) return;
+
+    final online = await _isOnline();
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute(
+        builder: (_) => online ? const Login() : const OfflineNotice(),
+      ),
+    );
+  }
+
+  Future<bool> _isOnline() async {
+    final result = await Connectivity().checkConnectivity();
+    return result != ConnectivityResult.none;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Container(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            colors: [Color(0xFF185A9D), Color(0xFF43CEA2)],
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+          ),
+        ),
+        child: Center(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Image.asset(
+                'assets/rcslogo.png',
+                width: 150,
+                height: 150,
+              ),
+              const SizedBox(height: 20),
+              const Text(
+                'RCSPOS',
+                style: TextStyle(
+                  fontSize: 32,
+                  fontWeight: FontWeight.bold,
+                  color: Colors.white,
+                  fontFamily: 'Arial',
+                ),
+              ),
+              const SizedBox(height: 20),
+              const CircularProgressIndicator(
+                valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+              ),
+              const SizedBox(height: 20),
+              const Text(
+                'Loading...',
+                style: TextStyle(
+                  fontSize: 18,
+                  color: Colors.white,
+                  fontFamily: 'Arial',
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

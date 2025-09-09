@@ -21,11 +21,12 @@ dependencies:
   flutter_razorpay_web: ^0.0.3
   webview_windows: ^0.4.0
   mobile_scanner: ^7.0.1
-  workmanager: ^0.8.0
+  workmanager: ^0.9.0+3
   flutter_inappwebview: ^6.0.0
   csv: ^5.0.2
   pdf: ^3.10.4 # Use the latest version available
   printing: ^5.12.0 
+  shimmer: ^3.0.0
   excel: ^2.1.0
   file_saver: ^0.3.1	
   permission_handler: ^11.0.0
@@ -63,6 +64,12 @@ flutter:
     - assets/rcslogo.png
     - assets/paymentsuccesslogo.gif
     - assets/bgimage2.webp
+    - assets/loginbgimage.jpg
     
   fonts:
     - family: Arial
+
+flutter_native_splash:
+  color: "#ffffff"       # Background color (white here, change if needed)
+  image: assets/rcslogo.png   # Your logo for splash screen
+ 

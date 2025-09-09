@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 import 'package:hive/hive.dart';
 import 'package:http/http.dart' as http;
 import 'package:rcspos/localdb/product_sqlite_helper.dart';
+import 'package:rcspos/models/loyalityoffer.dart';
 import 'package:rcspos/screens/cartpage.dart';
 import 'package:rcspos/screens/closeSession.dart';
 import 'package:rcspos/screens/customerpage.dart';
@@ -31,6 +32,8 @@ class HomePage extends StatefulWidget {
   final bool sessionState; 
   final int posId; 
   final String? sessionId;
+  final String? shopOwnerId;
+  
 
   const HomePage({
     Key? key,
@@ -41,6 +44,7 @@ class HomePage extends StatefulWidget {
     this.shopSessionId,
     this.productId,
     this.categoryId,
+    this.shopOwnerId,
     required this.posId, // Required POS ID for the specific POS config
      required this.sessionState,
   }) : super(key: key);
@@ -52,15 +56,20 @@ class HomePage extends StatefulWidget {
 
 
 class _HomePageState extends State<HomePage> {
+  List<LoyaltyOffer> _offers = [];
+
   String? _customerName;
   String? _customerPhone;
- 
+ double _minAmountForDiscount = 0.0;
+double _discountPercent = 0.0;
   int totalProducts = 0;
 
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
+  final GlobalKey<ProductPageState> productPageKey = GlobalKey<ProductPageState>();
   final Set<int> addedProductIds = {};
   final List<Map<String, dynamic>> cart = [];
   Map<String, dynamic>? selectedCustomer;
+bool _isDiscountApplied = false;
 
 
   String _searchQuery = '';
@@ -80,8 +89,9 @@ class _HomePageState extends State<HomePage> {
   void initState() {
     super.initState();
 
+fetchLoyaltyDiscount();
  print('shop session id: ${widget.shopSessionId}');
-
+  print("Owner: ${widget.shopOwnerId ?? 'N/A'}"); // ✅ here
     _customerName = widget.categoryName ?? '';
     _customerPhone = '';
 
@@ -91,7 +101,58 @@ class _HomePageState extends State<HomePage> {
     });
   }
 
+Future<void> fetchLoyaltyDiscount() async {
+  final box = await Hive.openBox('login');
+  final rawSession = box.get('session_id');
 
+  if (rawSession == null) {
+    debugPrint('Session not found. Sync with server aborted.');
+    return;
+  }
+
+  final sessionId = rawSession.contains('session_id=')
+      ? rawSession
+      : 'session_id=$rawSession';
+
+  try {
+    final url =
+        '${baseurl}api/loyalty.program?query={id, name,date_from,date_to,rule_ids{id,minimum_amount},reward_ids{id,discount}}';
+
+    final response = await http.get(
+      Uri.parse(url),
+      headers: {
+        HttpHeaders.cookieHeader: sessionId,
+        HttpHeaders.contentTypeHeader: 'application/json',
+      },
+    );
+
+    if (response.statusCode == 200) {
+      final data = jsonDecode(response.body);
+
+      if (data['result'] != null) {
+        final List<dynamic> results = data['result'];
+        final offers =
+            results.map((json) => LoyaltyOffer.fromJson(json)).toList();
+
+        // ✅ Only keep offers that are not expired
+        final now = DateTime.now();
+        final activeOffers =
+            offers.where((offer) => offer.expiryDate.isAfter(now)).toList();
+
+        setState(() {
+          _offers = activeOffers;
+        });
+
+        debugPrint("✅ Active Loyalty offers: ${activeOffers.length}");
+      }
+    } else {
+      debugPrint(
+          '⚠ Loyalty discount fetch failed. Status code: ${response.statusCode}');
+    }
+  } catch (e) {
+    print('❌ Failed to load loyalty discount: $e');
+  }
+}
 
 Future <void> syncWithServer() async {
   final productHelper = ProductSQLiteHelper();
@@ -133,45 +194,64 @@ Future <void> syncWithServer() async {
   }
 }
 
-void handleAddToCart(Map<String, dynamic> product) {
-  final int productId = product['id'];
-  final int newQty = product['quantity'] ?? 1;
+  void handleAddToCart(Map<String, dynamic> product) {
+    final int productId = product['id'];
+    final int newQty = product['quantity'] ?? 1;
 
-  double gstRate = 0.0;
-  final dynamic taxesId = product['taxes_id'];
+    double gstRate = 0.0;
+    final dynamic taxesId = product['taxes_id'];
 
-  if (taxesId is List && taxesId.isNotEmpty) {
-    final dynamic firstTax = taxesId.first;
+    if (taxesId is List && taxesId.isNotEmpty) {
+      final dynamic firstTax = taxesId.first;
 
-    if (firstTax is Map<String, dynamic> && firstTax.containsKey('amount')) {
-      gstRate = (firstTax['amount'] ?? 0).toDouble();
-    }
-  }
-
-  final price = (product['list_price'] ?? 0).toDouble();
-  final gstAmount = price * (gstRate / 100);
-
-  final productWithGst = Map<String, dynamic>.from(product);
-  productWithGst['gst'] = gstAmount;
-
-  setState(() {
-    if (product.containsKey('remove') && product['remove'] == true) {
-      cart.removeWhere((item) => item['id'] == productId);
-      addedProductIds.remove(productId);
-    } else {
-      final index = cart.indexWhere((item) => item['id'] == productId);
-      if (index >= 0) {
-        cart[index]['quantity'] = newQty;
-        cart[index]['gst'] = gstAmount;
-      } else {
-        cart.add(productWithGst);
-        addedProductIds.add(productId);
+      if (firstTax is Map<String, dynamic> && firstTax.containsKey('amount')) {
+        gstRate = (firstTax['amount'] ?? 0).toDouble();
       }
     }
-  print('shopcode: ${widget.shopCode}');
-    print("🛒 Current cart: ${jsonEncode(cart)}");
-  });
-}
+
+    final price = (product['list_price'] ?? 0).toDouble();
+    final gstAmount = price * (gstRate / 100);
+
+    final productWithGst = Map<String, dynamic>.from(product);
+    productWithGst['gst'] = gstAmount;
+
+    setState(() {
+      if (product.containsKey('remove') && product['remove'] == true) {
+        cart.removeWhere((item) => item['id'] == productId);
+        addedProductIds.remove(productId);
+
+        // Restore original quantity in product list
+        final originalQty = productPageKey.currentState?.originalQuantities[productId] ?? 0;
+        final productIndex = productPageKey.currentState?.products.indexWhere((p) => p['id'] == productId) ?? -1;
+        if (productIndex >= 0) {
+          productPageKey.currentState?.setState(() {
+            productPageKey.currentState?.products[productIndex]['qty_available'] = originalQty;
+          });
+        }
+      } else {
+        final index = cart.indexWhere((item) => item['id'] == productId);
+        if (index >= 0) {
+          cart[index]['quantity'] = newQty;
+          cart[index]['gst'] = gstAmount;
+        } else {
+          cart.add(productWithGst);
+          addedProductIds.add(productId);
+        }
+
+        // Update quantity in product list
+        final productIndex = productPageKey.currentState?.products.indexWhere((p) => p['id'] == productId) ?? -1;
+        if (productIndex >= 0) {
+          final originalQty = productPageKey.currentState?.originalQuantities[productId] ?? 0;
+          final newQtyAvailable = originalQty - newQty;
+          productPageKey.currentState?.setState(() {
+            productPageKey.currentState?.products[productIndex]['qty_available'] = newQtyAvailable >= 0 ? newQtyAvailable : 0;
+          });
+        }
+      }
+    print('shopcode: ${widget.shopCode}');
+      print("🛒 Current cart: ${jsonEncode(cart)}");
+    });
+  }
 
   Future<void> selectCustomer() async {
   
@@ -200,18 +280,72 @@ Future<void> _onItemTapped(int index) async {
       MaterialPageRoute(builder: (_) => const OrderListPage()),
     );
   } else if (index == 2) {
-    final updatedCart = await Navigator.push(
-      context,
-      MaterialPageRoute(builder: (_) => Productstablepage(
-       
-        searchQuery: _searchQuery,
-        showOnlyInStock: _filterMode == 'in_stock'
-            ? true
-            : _filterMode == 'out_of_stock'
-                ? false
-                : null,
-      )),
-    );
+final updatedCart = await Navigator.push(
+  context,
+  MaterialPageRoute(
+    builder: (_) => CartPage(
+       discountApplied: _isDiscountApplied, 
+      minAmountForDiscount: _minAmountForDiscount,
+   discountPercent: _discountPercent,
+      shopSessionId: widget.shopSessionId ?? '',
+      shopCode: widget.shopCode ?? '',
+      productId: widget.productId ?? 0,
+      posId: widget.posId,
+      shopOwnerId: widget.shopOwnerId,
+      sessionState: widget.sessionState,
+      posConfig: widget.posConfig,
+      cart: cart,
+      customerName: selectedCustomer?['name'],
+      customerId: selectedCustomer?['id'],
+      onCartChanged: (updatedCart) {
+        setState(() {
+          cart.clear();
+          cart.addAll(updatedCart);
+          addedProductIds.clear();
+          addedProductIds.addAll(updatedCart.map((item) => item['id'] as int));
+        });
+
+        // Update product quantities in productpage
+        if (productPageKey.currentState != null) {
+          final state = productPageKey.currentState!;
+          for (var product in state.products) {
+            final productId = product['id'];
+            final originalQty = state.originalQuantities[productId] ?? 0;
+            final cartItem = updatedCart.firstWhere((item) => item['id'] == productId, orElse: () => {});
+            final cartQty = cartItem.isNotEmpty ? (cartItem['quantity'] ?? 0) : 0;
+            final newQtyAvailable = originalQty - cartQty;
+            product['qty_available'] = newQtyAvailable >= 0 ? newQtyAvailable : 0;
+          }
+          state.setState(() {});
+        }
+      },
+    ),
+  ),
+);
+
+// Update cart if returned
+if (updatedCart != null && updatedCart is List<Map<String, dynamic>>) {
+  setState(() {
+    cart.clear();
+    cart.addAll(updatedCart);
+    addedProductIds.clear();
+    addedProductIds.addAll(updatedCart.map((item) => item['id'] as int));
+  });
+
+  // Update product quantities
+  if (productPageKey.currentState != null) {
+    final state = productPageKey.currentState!;
+    for (var product in state.products) {
+      final productId = product['id'];
+      final originalQty = state.originalQuantities[productId] ?? 0;
+      final cartItem = updatedCart.firstWhere((item) => item['id'] == productId, orElse: () => {});
+      final cartQty = cartItem.isNotEmpty ? (cartItem['quantity'] ?? 0) : 0;
+      final newQtyAvailable = originalQty - cartQty;
+      product['qty_available'] = newQtyAvailable >= 0 ? newQtyAvailable : 0;
+    }
+    state.setState(() {});
+  }
+}
 
     if (updatedCart != null && updatedCart is List<Map<String, dynamic>>) {
       setState(() {
@@ -225,10 +359,18 @@ Future<void> _onItemTapped(int index) async {
     // Await the result from the CartPage
     final updatedCart = await Navigator.push(
       context,
+
+
+
       MaterialPageRoute(
         builder: (_) => CartPage(
+          
+           discountApplied: _isDiscountApplied, 
+          minAmountForDiscount: _minAmountForDiscount,
+         discountPercent: _discountPercent,
           shopSessionId: widget.shopSessionId ?? '',
-          shopCode: widget.shopCode ?? widget.posConfig['shop_code'],
+          shopCode: widget.shopCode ?? '',
+          shopOwnerId: widget.shopOwnerId,
           productId: widget.productId ?? 0,
           posId: widget.posId,
           sessionState: widget.sessionState,
@@ -246,6 +388,20 @@ Future<void> _onItemTapped(int index) async {
         addedProductIds.clear();
         addedProductIds.addAll(updatedCart.map((item) => item['id'] as int)); // Rebuild the set
       });
+
+      // Update product quantities
+      if (productPageKey.currentState != null) {
+        final state = productPageKey.currentState!;
+        for (var product in state.products) {
+          final productId = product['id'];
+          final originalQty = state.originalQuantities[productId] ?? 0;
+          final cartItem = updatedCart.firstWhere((item) => item['id'] == productId, orElse: () => {});
+          final cartQty = cartItem.isNotEmpty ? (cartItem['quantity'] ?? 0) : 0;
+          final newQtyAvailable = originalQty - cartQty;
+          product['qty_available'] = newQtyAvailable >= 0 ? newQtyAvailable : 0;
+        }
+        state.setState(() {});
+      }
     }
   }
 }
@@ -268,11 +424,14 @@ Future<void> _onItemTapped(int index) async {
     return Scaffold(
       key: _scaffoldKey,
 appBar: PreferredSize(
-  preferredSize: const Size.fromHeight(70), // Adjust as needed
+  preferredSize: const Size.fromHeight(70), // Adjust height as needed
   child: Container(
     decoration: const BoxDecoration(
       gradient: LinearGradient(
-        colors: [Color.fromARGB(255, 44, 145, 113), Color(0xFF185A9D)],
+        colors: [
+              Color.fromARGB(255, 88, 115, 233),
+              Color(0xFF764ba2),
+            ],
         begin: Alignment.topLeft,
         end: Alignment.bottomRight,
       ),
@@ -281,9 +440,10 @@ appBar: PreferredSize(
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 0, vertical: 8),
         child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween, // ✅ Pushes left & right apart
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
-            // LEFT: Menu + Title
+            // --- LEFT: Menu + Logo + Title ---
             Row(
               children: [
                 IconButton(
@@ -291,27 +451,26 @@ appBar: PreferredSize(
                   onPressed: () => _scaffoldKey.currentState?.openDrawer(),
                   tooltip: 'Open Menu',
                 ),
-                   Container(
-      padding: const EdgeInsets.all(0),
-      decoration: BoxDecoration(
-        color: Colors.white,                     // White background
-        borderRadius: BorderRadius.circular(25),// Rounded corners
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.1), // subtle shadow for depth
-            blurRadius: 6,
-            offset: const Offset(0, 2),
-          ),
-        ],
-      ),
-      child: Image.asset(
-        'assets/rcslogo.png',
-        height: 32,
-        width: 32,
-        fit: BoxFit.contain,
-      ),
-    ),
-    
+                Container(
+                  padding: const EdgeInsets.all(0),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(25),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withOpacity(0.1),
+                        blurRadius: 6,
+                        offset: const Offset(0, 2),
+                      ),
+                    ],
+                  ),
+                  child: Image.asset(
+                    'assets/rcslogo.png',
+                    height: 32,
+                    width: 32,
+                    fit: BoxFit.contain,
+                  ),
+                ),
                 const SizedBox(width: 8),
                 const Text(
                   'RCS POS',
@@ -325,155 +484,252 @@ appBar: PreferredSize(
               ],
             ),
 
-            // --- SPACE BETWEEN TITLE AND SEARCH ---
-            const SizedBox(width: 24),
-
-            // CENTER: Search bar (expand to fill space)
-            Expanded(
-              child: Container(
-                height: 36,
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(28),
-                ),
-                child: TextField(
-                  onChanged: (value) {
-                    setState(() => _searchQuery = value.toLowerCase());
-                  },
-                  decoration: const InputDecoration(
-                    hintText: 'What would you like to buy?',
-                    hintStyle: TextStyle(color: Colors.grey, fontFamily: 'Arial'),
-                    border: InputBorder.none,
-                    prefixIcon: Icon(Icons.search, color: Colors.grey),
-                    contentPadding: EdgeInsets.symmetric(horizontal: 0, vertical: 5),
-                  ),
-                  style: const TextStyle(fontSize: 14),
-                ),
-              ),
-            ),
-
-            // --- RIGHT: Cart, More, etc. ---
-            const SizedBox(width: 24),
-
-            // Cart, optionally with badge
-            Stack(
-              alignment: Alignment.center,
+            // --- RIGHT: Cart + More ---
+            Row(
               children: [
-                IconButton(
-                  icon: const Icon(Icons.shopping_cart, color: Colors.white, size: 28),
-                  onPressed: () async {
-                     print('shopcode: ${widget.shopCode}');
-                    if (isMobile) {
-                      final updatedCart = await Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => CartPage(
-                            shopSessionId: widget.shopSessionId ?? '',
-                            shopCode: widget.shopCode ?? '',
-                            productId: widget.productId ?? 0,
-                            posId: widget.posId,
-                            sessionState: widget.sessionState,
-                            cart: cart,
-                            posConfig: widget.posConfig,
+                // Cart with badge
+                Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    IconButton(
+                      icon: const Icon(Icons.shopping_cart,
+                          color: Color.fromARGB(255, 222, 223, 221), size: 28),
+                      onPressed: () async {
+                        print('shopcode: ${widget.shopCode}');
+                        if (isMobile) {
+                          final updatedCart = await Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => CartPage(
+                                 discountApplied: _isDiscountApplied, 
+                                minAmountForDiscount: _minAmountForDiscount,
+                                discountPercent: _discountPercent,
+                                shopSessionId: widget.shopSessionId ?? '',
+                                shopCode: widget.shopCode ?? '',
+                                shopOwnerId: widget.shopOwnerId,
+                                productId: widget.productId ?? 0,
+                                posId: widget.posId,
+                                sessionState: widget.sessionState,
+                                cart: cart,
+                                posConfig: widget.posConfig,
+                              ),
+                            ),
+                          );
+                          if (updatedCart != null &&
+                              updatedCart is List<Map<String, dynamic>>) {
+                            setState(() {
+                              cart.clear();
+                              cart.addAll(updatedCart);
+                              addedProductIds.clear();
+                              addedProductIds.addAll(updatedCart
+                                  .map((item) => item['id'] as int));
+                            });
+
+                            // Update product quantities
+                            if (productPageKey.currentState != null) {
+                              final state = productPageKey.currentState!;
+                              for (var product in state.products) {
+                                final productId = product['id'];
+                                final originalQty = state.originalQuantities[productId] ?? 0;
+                                final cartItem = updatedCart.firstWhere((item) => item['id'] == productId, orElse: () => {});
+                                final cartQty = cartItem.isNotEmpty ? (cartItem['quantity'] ?? 0) : 0;
+                                final newQtyAvailable = originalQty - cartQty;
+                                product['qty_available'] = newQtyAvailable >= 0 ? newQtyAvailable : 0;
+                              }
+                              state.setState(() {});
+                            }
+                          }
+                        } else {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text(
+                                  "Cart is visible in side panel on desktop"),
+                            ),
+                          );
+                        }
+                      },
+                    ),
+                    if (cart.isNotEmpty)
+                      Positioned(
+                        top: 8,
+                        right: 6,
+                        child: Container(
+                          padding: const EdgeInsets.all(0),
+                          decoration: const BoxDecoration(
+                            color: Colors.red,
+                            shape: BoxShape.circle,
+                          ),
+                          constraints: const BoxConstraints(
+                            minWidth: 14,
+                            minHeight: 14,
+                          ),
+                          child: Text(
+                            cart.length.toString(),
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 10,
+                              fontWeight: FontWeight.bold,
+                              fontFamily: 'Arial',
+                            ),
+                            textAlign: TextAlign.center,
                           ),
                         ),
-                      );
-                      if (updatedCart != null &&
-                          updatedCart is List<Map<String, dynamic>>) {
-                        setState(() {
-                          cart.clear();
-                          cart.addAll(updatedCart);
-                          addedProductIds.clear();
-                          addedProductIds.addAll(
-                              updatedCart.map((item) => item['id'] as int));
-                        });
-                      }
-                    } else {
+                      ),
+                  ],
+                ),
+Theme(
+  data: Theme.of(context).copyWith(
+    popupMenuTheme: const PopupMenuThemeData(
+      color: Color.fromARGB(255, 4, 141, 9),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.all(Radius.circular(8)),
+      ),
+    ),
+  ),
+child: PopupMenuButton<String>(
+  child: const Icon(
+    Icons.local_offer,
+    color: Color.fromARGB(255, 255, 196, 0),
+    size: 28,
+  ),
+  tooltip: 'Available Discounts',
+  offset: const Offset(0, 40),
+  itemBuilder: (context) {
+    if (_offers.isNotEmpty) {
+      // ✅ Add dividers between offers
+      final List<PopupMenuEntry<String>> items = [];
+
+      for (int i = 0; i < _offers.length; i++) {
+        final offer = _offers[i];
+
+        items.add(
+          PopupMenuItem<String>(
+            value: offer.id.toString(),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        offer.name,
+                        style: Theme.of(context)
+                            .textTheme
+                            .titleMedium
+                            ?.copyWith(
+                              fontWeight: FontWeight.bold,
+                              color: Colors.white,
+                            ),
+                      ),
+                      const SizedBox(height: 0),
+                      Text(
+                        'Get ${offer.discount.toStringAsFixed(0)}% off on ₹${offer.minAmount.toStringAsFixed(0)}+ purchases',
+                        style: const TextStyle(color: Colors.white),
+                      ),
+                    ],
+                  ),
+                ),
+                Switch(
+                  value: _isDiscountApplied &&
+                      _discountPercent == offer.discount,
+                  onChanged: (bool newValue) {
+                    double subtotal = 0.0;
+                    for (var item in cart) {
+                      subtotal +=
+                          (item['quantity'] ?? 0) * (item['list_price'] ?? 0);
+                    }
+
+                    if (newValue && subtotal < offer.minAmount) {
                       ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content:
-                              Text("Cart is visible in side panel on desktop"),
+                        SnackBar(
+                          content: Text(
+                              'Discount cannot be applied. Minimum is ₹${offer.minAmount.toStringAsFixed(0)}'),
+                          backgroundColor: Colors.red,
+                        ),
+                      );
+                    } else {
+                      setState(() {
+                        _isDiscountApplied = newValue;
+                        _discountPercent = offer.discount;
+                        _minAmountForDiscount = offer.minAmount;
+                      });
+                      Navigator.of(context).pop();
+                    }
+                  },
+                ),
+              ],
+            ),
+          ),
+        );
+
+        // ✅ Add divider except after the last item
+        if (i < _offers.length - 1) {
+          items.add(const PopupMenuDivider(height: 1));
+        }
+      }
+
+      return items;
+    } else {
+      return const [
+        PopupMenuItem<String>(
+          value: 'no_discount',
+          child: Text(
+            'No discounts available at this moment.',
+            style: TextStyle(color: Colors.white),
+          ),
+        ),
+      ];
+    }
+  },
+),
+
+),
+
+                // More Options
+                PopupMenuButton<String>(
+                  icon: const Icon(Icons.more_vert, color: Colors.white),
+                  onSelected: (value) async {
+                    if (value == 'close') {
+                      final result = await showDialog<bool>(
+                        context: context,
+                        builder: (context) => CloseSessionDialog(
+                          shop_owner_name: widget.posConfig['shop_owner_name'] ?? '',
+                          sessionId: widget.posConfig['session_id'] ?? '',
+                          posId: widget.posId,
+                          sessionState: widget.sessionState,
+                        ),
+                      );
+
+                      if (result == true) {
+                        Navigator.pushReplacement(
+                          context,
+                          MaterialPageRoute(
+                              builder: (context) => const POSConfigPage()),
+                        );
+                      }
+                    } else if (value == 'set_local_price') {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (context) =>
+                              LocalShopPricePage(posId: widget.posId),
                         ),
                       );
                     }
                   },
-                ),
-                if (cart.isNotEmpty)
-                  Positioned(
-                    top: 8,
-                    right: 6,
-                    child: Container(
-                      padding: const EdgeInsets.all(0),
-                      decoration: const BoxDecoration(
-                        color: Colors.red,
-                        shape: BoxShape.circle,
-                      ),
-                      constraints: const BoxConstraints(
-                        minWidth: 14,
-                        minHeight: 14,
-                      ),
-                      child: Text(
-                        cart.length.toString(),
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 10,
-                          fontWeight: FontWeight.bold,
-                          fontFamily: 'Arial',
-                        ),
-                        textAlign: TextAlign.center,
-                      ),
+                  itemBuilder: (context) => const [
+                    PopupMenuItem(
+                      value: 'close',
+                      child: Text('Close Session'),
                     ),
-                  ),
+                    PopupMenuItem(
+                      value: 'set_local_price',
+                      child: Text('Set Local Price'),
+                    ),
+                  ],
+                ),
               ],
             ),
-
-            const SizedBox(width: 9),
-
-            // More Options
-PopupMenuButton<String>(
-  icon: const Icon(Icons.more_vert, color: Colors.white),
-  onSelected: (value) async {
-    if (value == 'close') {
-      final result = await showDialog<bool>(
-        context: context,
-        builder: (context) => CloseSessionDialog(
-          sessionId: widget.sessionId ?? '',
-          posId: widget.posId,
-          sessionState: widget.sessionState,
-        ),
-      );
-
-      if (result == true) {
-        Navigator.pushReplacement(
-          context,
-          MaterialPageRoute(builder: (context) => const POSConfigPage()),
-        );
-      }
-    } else if (value == 'set_local_price') {
-      // Handle the new option here
-      // This is where you would navigate to a price management screen
-     Navigator.push(
-  context,
-  MaterialPageRoute(
-    builder: (context) => LocalShopPricePage(
-      posId: widget.posId, // ✅ Correctly pass HomePage's posId
-    ),
-  ),
-);
-
-    }
-  },
-  itemBuilder: (context) => const [
-    PopupMenuItem(
-      value: 'close',
-      child: Text('Close Session'),
-    ),
-    PopupMenuItem(
-      value: 'set_local_price',
-      child: Text('Set Local Price'),
-    ),
-  ],
-)          // Add other icons here as needed
           ],
         ),
       ),
@@ -493,7 +749,7 @@ body: Container(
       Expanded(
         flex: 3,
         child: ProductPage(
-          key: ValueKey(widget.categoryId), // ✅ Forces rebuild
+          key: productPageKey, // ✅ Forces rebuild
           categoryId: widget.categoryId,
           categoryName: widget.categoryName,
           onAddToCart: handleAddToCart,
@@ -511,17 +767,31 @@ body: Container(
       if (isDesktop) const VerticalDivider(width: 1),
       if (isDesktop)
         Expanded(
-          flex: 5,
+          flex: 6,
           child: CartPage(
-            shopSessionId: widget.shopSessionId ?? '',
-            shopCode: widget.shopCode ??'',
-            productId: widget.productId ?? 0,
-            posId: widget.posId,
-            sessionState: widget.sessionState,
-            posConfig: widget.posConfig,
-            cart: cart,
-            customerName: selectedCustomer?['name'],
-          ),
+   discountApplied: _isDiscountApplied, 
+            minAmountForDiscount: _minAmountForDiscount,
+   discountPercent: _discountPercent,
+  shopSessionId: widget.shopSessionId ?? '',
+  shopCode: widget.shopCode ?? '',
+  shopOwnerId: widget.shopOwnerId,
+  productId: widget.productId ?? 0,
+  posId: widget.posId,
+  sessionState: widget.sessionState,
+  posConfig: widget.posConfig,
+  cart: cart,
+  customerName: selectedCustomer?['name'],
+  customerId: selectedCustomer?['id'],
+ onCartChanged: (updatedCart) {
+    setState(() {
+      cart.clear();
+      cart.addAll(updatedCart);
+      addedProductIds.clear();
+      addedProductIds.addAll(updatedCart.map((item) => item['id'] as int));
+    });
+  },
+),
+
         ),
     ],
   ),

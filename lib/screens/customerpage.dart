@@ -6,9 +6,7 @@ import 'package:hive/hive.dart';
 import 'package:http/http.dart' as http;
 import 'package:rcspos/localdb/customersqlitehelper.dart';
 import 'package:rcspos/screens/CreditCustomersPage.dart';
-
 import 'package:rcspos/screens/createcustomer.dart';
-
 import 'package:rcspos/screens/editcustomer.dart'; // Ensure this exists and expects a 'Customer' object
 import 'package:rcspos/screens/home.dart';
 import 'package:rcspos/utils/urls.dart';
@@ -58,11 +56,11 @@ class Customer {
 
 class CustomerPage extends StatefulWidget {
 
-   final bool sessionState; 
-  final int posId; 
+   final bool? sessionState; 
+  final int? posId; 
   const CustomerPage({Key? key,
-    required this.posId, 
-     required this.sessionState,
+    this.posId, 
+    this.sessionState,
   }) : super(key: key);
 
   @override
@@ -89,111 +87,30 @@ class _CustomerPageState extends State<CustomerPage> {
 
 
 
-  @override
-  void initState() {
-    super.initState();
-    customerDbHelper = Customersqlitehelper.instance;
+@override
+void initState() {
+  super.initState();
+  customerDbHelper = Customersqlitehelper.instance;
 
-    // Always load from local DB so we show cached data instantly
-    _loadCustomersFromLocalDb();
+  // Always load local customers first
+  _loadCustomersFromLocal();
 
-    // Sync only the first time the app runs
-    if (!_hasSyncedOnce) {
-      _hasSyncedOnce = true;
-      _syncCustomersWithServer();
+  // Then try to sync with server
+  if (!_hasSyncedOnce) {
+    _hasSyncedOnce = true;
+    _syncCustomersWithServer();
 
-      // Optional: schedule periodic sync (every 5 min)
-      _syncTimer = Timer.periodic(
-        const Duration(minutes: 2),
-        (_) async {
-          await _syncCustomersWithServer();
-        },
-      );
-    }
-  }
-
-Future<void> syncUnsyncedCustomers() async {
-  final unsyncedCustomers = await customerDbHelper.fetchUnsyncedCustomers();
-
-  if (unsyncedCustomers.isEmpty) {
-    debugPrint("✅ No unsynced customers to post.");
-    return;
-  }
-
-  print(unsyncedCustomers);
-
-  final box = await Hive.openBox('login');
-  final rawSession = box.get('session_id');
-
-  if (rawSession == null || (rawSession as String).trim().isEmpty) {
-    debugPrint("❌ No session ID available for posting customers.");
-    return;
-  }
-
-  final sessionId = rawSession.startsWith('session_id=')
-      ? rawSession
-      : 'session_id=$rawSession';
-
-  final payload = unsyncedCustomers.map((customer) {
-    return {
-      "name": customer['name'],
-      "email": customer['email'],
-      "phone": customer['phone'],
-      "contact_address": customer['contact_address'],
-      "company_type": customer['company_type'],
-    };
-  }).toList();
-  print(payload);
-
-  try {
-    // Print the body of the request here
-    final requestBody = jsonEncode(payload);
-    print('Sending request body: $requestBody');
-
-    final response = await http.post(
-      Uri.parse('$baseurl/mobile/create_customers'),
-      headers: {
-        'Content-Type': 'application/json',
-        'Accept': 'application/json',
-        HttpHeaders.cookieHeader: sessionId,
+    _syncTimer = Timer.periodic(
+      const Duration(minutes: 10),
+      (_) async {
+        await _syncCustomersWithServer();
       },
-      body: requestBody,
     );
-
-    final responseData = jsonDecode(response.body);
-
-    if (responseData is List && responseData.isNotEmpty) {
-      final firstObject = responseData.first;
-
-      if (firstObject['status'] == 'success') {
-        debugPrint("✅ Customer created successfully on the server.");
-
-        final remoteId = firstObject['customer_id'];
-        for (var customer in unsyncedCustomers) {
-          await customerDbHelper.markCustomerAsSynced(customer['id'], remoteId);
-        }
-      }
-    }
-  } catch (e, stack) {
-    debugPrint("❌ Exception syncing customers: $e\n$stack");
   }
 }
-Future<void> _loadCustomersFromLocalDb() async {
-  setState(() => isLoading = true);
-  final localCustomers = customerDbHelper.fetchCustomers();
-  // customerDbHelper.debugPrintAllCustomers();
-// print("coolie vara solliko ${localCustomers}");
-  setState(() {
-    customers = localCustomers.map((map) => Customer.fromMap(map)).toList();
-    isLoading = false;
-  });
-}
- Future<void> _loadCustomers() async {
-  final loadedCustomers = await customerDbHelper.fetchCustomers;
-  setState(() {
-     loadedCustomers;
-  });
-}
+
+
+
 Future<void> _syncCustomersWithServer() async {
   setState(() => isLoading = true);
   final box = await Hive.openBox('login');
@@ -219,32 +136,32 @@ Future<void> _syncCustomersWithServer() async {
       },
     );
 
-    if (response.statusCode == 200) {
-   
-      final decoded = jsonDecode(response.body);
-      if (decoded is Map && decoded.containsKey('result')) {
-        final List<dynamic> apiCustomers = decoded['result'] ?? [];
+    final decoded = jsonDecode(response.body); // <<== Add this!
 
-        final List<Customer> customerList = apiCustomers
-            .map((map) => Customer.fromMap(map as Map<String, dynamic>))
-            .toList();
+    if (response.statusCode == 200 && decoded is Map && decoded.containsKey('result')) {
+      final List<dynamic> apiCustomers = decoded['result'] ?? [];
+      final List<Customer> customerList =
+          apiCustomers.map((map) => Customer.fromMap(map as Map<String, dynamic>)).toList();
 
-        setState(() {
-          customers = customerList;
-        });
+      setState(() {
+        customers = customerList;
+      });
 
-await customerDbHelper.syncCustomersApi(jsonEncode(apiCustomers));
+ 
+final customerMaps = customerList.map((customer) => {
+  'id': customer.id,
+  'name': customer.name,
+  'email': customer.email,
+  'phone': customer.phone,
+  'contact_address': customer.contactAddress,
+  'company_type': customer.companyType,
+  // Add any other needed fields here
+}).toList();
 
-   
-        await _loadCustomersFromLocalDb();
+await customerDbHelper.clearCustomersTable();
+await customerDbHelper.insertCustomers(customerMaps);
 
-      
-        final unsyncedCustomers =
-            await customerDbHelper.fetchUnsyncedCustomers();
-        if (unsyncedCustomers.isNotEmpty) {
-          debugPrint("Unsynced customers: $unsyncedCustomers");
-        }
-      }
+
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -260,7 +177,24 @@ await customerDbHelper.syncCustomersApi(jsonEncode(apiCustomers));
     setState(() => isLoading = false);
   }
 }
- 
+
+
+ Future<void> _loadCustomersFromLocal() async {
+  try {
+    final result = customerDbHelper.fetchCustomers();
+    final List<Customer> localCustomers =
+        result.map((row) => Customer.fromMap(row)).toList();
+
+    setState(() {
+      customers = localCustomers;
+    });
+  } catch (e) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Error loading local customers: $e')),
+    );
+  }
+}
+
   @override
   void dispose() {
     _syncTimer?.cancel();
@@ -609,36 +543,37 @@ await customerDbHelper.syncCustomersApi(jsonEncode(apiCustomers));
                         spacing: 12,
                         runSpacing: 12,
                         children: [
-                       ElevatedButton.icon(
-  onPressed: syncUnsyncedCustomers, // ✅ This passes a reference to the function
-  style: ElevatedButton.styleFrom(
-    backgroundColor: Colors.blue[700],
-    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
-  ),
-  icon: const Icon(Icons.sync, color: Colors.white),
-  label: const Text(
-    'SYNC NOW',
-    style: TextStyle(
-      color: Colors.white,
-      fontFamily: 'Arial',
-      fontSize: 13,
-    ),
-  ),
-),
+//                        ElevatedButton.icon(
+//   onPressed: , // ✅ This passes a reference to the function
+//   style: ElevatedButton.styleFrom(
+//     backgroundColor: Colors.blue[700],
+//     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+//     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+//   ),
+//   icon: const Icon(Icons.sync, color: Colors.white),
+//   label: const Text(
+//     'SYNC NOW',
+//     style: TextStyle(
+//       color: Colors.white,
+//       fontFamily: 'Arial',
+//       fontSize: 13,
+//     ),
+//   ),
+// ),
+
 ElevatedButton.icon(
- onPressed: () async {
-  final result = await showDialog<bool>(
-    context: context,
-    barrierColor: Colors.black.withAlpha((0.5 * 255).toInt()),
-    builder: (ctx) => const CreateCustomerPage(),
-  );
-  if (result == true) {
-    await _syncCustomersWithServer(); // Reloads local DB data
-     await  _loadCustomers(); 
-  }
+  onPressed: () async {
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (context) {
+        return CreateCustomerPage();
+      },
+    );
 
-
+    if (result == true) {
+      await _syncCustomersWithServer(); 
+      await _loadCustomersFromLocal();
+    }
   },
   style: ElevatedButton.styleFrom(
     backgroundColor: const Color.fromARGB(255, 201, 202, 201),
@@ -656,7 +591,7 @@ ElevatedButton.icon(
     ),
   ),
 ),
-                          // Payment Process Button
+                       // Payment Process Button
                           if (_selectedCustomerIds.isNotEmpty)
                             ElevatedButton.icon(
                               onPressed: _startPaymentProcessForSelectedCustomers,

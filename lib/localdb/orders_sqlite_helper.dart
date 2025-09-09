@@ -27,6 +27,7 @@ class OrderSQLiteHelper {
       rethrow;
     }
 
+    _createTable();  // Ensure table is created
     _ensureLatestSchema();
   }
 
@@ -45,7 +46,8 @@ class OrderSQLiteHelper {
         paid_amount REAL,
         change_amount REAL,
         discount REAL,
-        date TEXT
+        date TEXT,
+        session_id TEXT
       );
     ''');
     print('DEBUG: Orders table created/checked (latest schema).');
@@ -126,8 +128,8 @@ class OrderSQLiteHelper {
           paidAmount: (oldRow['paid_amount'] as num?)?.toDouble() ?? 0.0,
           changeAmount: (oldRow['change_amount'] as num?)?.toDouble() ?? 0.0,
           discount: (oldRow['discount'] as num?)?.toDouble() ?? 0.0,
-         date: oldRow['date'] as String? ?? '',
-
+          date: oldRow['date'] as String? ?? '',
+          sessionId: oldRow['session_id'] as String? ?? '',  // Default to empty for old data
         );
       }
       print('DEBUG: Re-inserted ${oldRows.length} old orders.');
@@ -138,36 +140,38 @@ class OrderSQLiteHelper {
     print('✅ Orders table recreated/migrated with distinct order_id and updated schema.');
   }
 
-   Future<void> insertOrderFromFields({
-    required String orderId,
-    required double total,
-    required double tax,
-    required String customerName,
-    required String customerPhone,
-    required String paymentMethod,
-    required double paidAmount,
-    required double changeAmount,
-    required double discount,
-    required String date,
-  }) async {
-    _db.execute('''
-      INSERT INTO orders (
-        order_id, total, tax, customer_name, customer_phone,
-        payment_method, paid_amount, change_amount, discount, date
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ''', [
-      orderId,
-      total,
-      tax,
-      customerName,
-      customerPhone,
-      paymentMethod,
-      paidAmount,
-      changeAmount,
-      discount,
-      date,
-    ]);
-  }
+Future<void> insertOrderFromFields({
+  required String orderId,
+  required double total,
+  required double tax,
+  required String customerName,
+  required String customerPhone,
+  required String paymentMethod,
+  required double paidAmount,
+  required double changeAmount,
+  required double discount,
+  required String date,
+  required String sessionId,  
+}) async {
+  _db.execute('''
+    INSERT INTO orders (
+      order_id, total, tax, customer_name, customer_phone,
+      payment_method, paid_amount, change_amount, discount, date, session_id
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  ''', [
+    orderId,
+    total,
+    tax,
+    customerName,
+    customerPhone,
+    paymentMethod,
+    paidAmount,
+    changeAmount,
+    discount,
+    date,
+    sessionId, 
+  ]);
+}
 
   void updateOrder({
     required String orderId,
@@ -218,32 +222,32 @@ class OrderSQLiteHelper {
     );
     return result.first['count'] > 0;
   }
-
   // --- MODIFIED METHOD: getTodaysPaymentMethodTotals ---
   Map<String, dynamic> getTodaysPaymentMethodTotals() {
     final String todayDateString = DateFormat('yyyy-MM-dd').format(DateTime.now());
 
-    final Map<String, dynamic> totals = { // Changed to dynamic
+    final Map<String, dynamic> totals = {
       'cash': 0.0,
       'bank': 0.0,
       'card': 0.0,
       'totalOrdersAmount': 0.0,
-      'totalOrdersCount': 0, // Added for count
+      'totalOrdersCount': 0,
     };
 
-    // Query to get totals by payment method for today (sum of paid_amount)
+    // Join orders with payment_methods to get payment method names
     final paymentMethodResults = db.select('''
-      SELECT payment_method, SUM(paid_amount) AS total_paid
-      FROM orders
-      WHERE substr(date, 1, 10) = ? -- Extract YYYY-MM-DD from date column
-      GROUP BY payment_method
+      SELECT pm.name AS payment_method_name, SUM(o.paid_amount) AS total_paid
+      FROM orders o
+      LEFT JOIN payment_methods pm ON o.payment_method = pm.name
+      WHERE substr(o.date, 1, 10) = ?
+      GROUP BY pm.name
     ''', [todayDateString]);
 
     for (final row in paymentMethodResults) {
-      final String? method = row['payment_method'] as String?;
+      final String? methodName = row['payment_method_name'] as String?;
       final double totalPaid = (row['total_paid'] as num?)?.toDouble() ?? 0.0;
-      if (method != null) {
-        final normalizedMethod = method.toLowerCase();
+      if (methodName != null) {
+        final normalizedMethod = methodName.toLowerCase();
         if (totals.containsKey(normalizedMethod)) {
           totals[normalizedMethod] = totalPaid;
         }
@@ -258,10 +262,9 @@ class OrderSQLiteHelper {
     ''', [todayDateString]);
 
     if (overallDailyResults.isNotEmpty) {
-        totals['totalOrdersAmount'] = (overallDailyResults.first['daily_total'] as num?)?.toDouble() ?? 0.0;
-        totals['totalOrdersCount'] = (overallDailyResults.first['daily_count'] as int?) ?? 0; // Get the count
+      totals['totalOrdersAmount'] = (overallDailyResults.first['daily_total'] as num?)?.toDouble() ?? 0.0;
+      totals['totalOrdersCount'] = (overallDailyResults.first['daily_count'] as int?) ?? 0;
     }
-
 
     print('DEBUG: Today\'s Payment Totals and Count: $totals');
     return totals;
@@ -317,6 +320,38 @@ class OrderSQLiteHelper {
 
     print(''.padRight(120, '='));
   }
+List<Map<String, dynamic>> getTodaysOrders() {
+  final String todayDateString = DateFormat('yyyy-MM-dd').format(DateTime.now());
+
+  final result = db.select('''
+    SELECT id, order_id, total, tax, customer_name, customer_phone, payment_method,
+           paid_amount, change_amount, discount, date
+    FROM orders
+    WHERE substr(date, 1, 10) = ?
+    ORDER BY id DESC
+  ''', [todayDateString]);
+
+  final List<String> columnNames = result.columnNames;
+
+  return result.map((row) {
+    final Map<String, dynamic> rowMap = {};
+    for (int i = 0; i < columnNames.length; i++) {
+      rowMap[columnNames[i]] = row[i];
+    }
+    return rowMap;
+  }).toList();
+}
+Future<double> getTodaysSubtotal() async {
+  final todayStr = DateFormat('yyyy-MM-dd').format(DateTime.now());
+  final res = db.select('SELECT SUM(total) as subtotal FROM orders WHERE substr(date,1,10)=?', [todayStr]);
+  return (res.isNotEmpty ? (res.first['subtotal'] ?? 0.0) : 0.0) as double;
+}
+
+Future<double> getTodaysBusinessTotal() async {
+  final todayStr = DateFormat('yyyy-MM-dd').format(DateTime.now());
+  final res = db.select('SELECT SUM(total) as sales FROM orders WHERE substr(date,1,10)=?', [todayStr]);
+  return (res.isNotEmpty ? (res.first['sales'] ?? 0.0) : 0.0) as double;
+}
 
   List<Map<String, dynamic>> getAllOrders() {
     final result = db.select('SELECT id, order_id, total, tax, customer_name, customer_phone, payment_method, paid_amount, change_amount, discount, date FROM orders ORDER BY id DESC');
@@ -330,6 +365,59 @@ class OrderSQLiteHelper {
       return rowMap;
     }).toList();
   }
+
+
+
+Map<String, dynamic> getTodaysPaymentMethodTotalsForSession(String sessionId) {
+  final String todayDateString = DateFormat('yyyy-MM-dd').format(DateTime.now());
+
+  final Map<String, dynamic> totals = {
+    'cash': 0.0,
+    'bank': 0.0,
+    'card': 0.0,
+    'customer account': 0.0, // Add this line if you also want to show Customer Account
+    'totalOrdersAmount': 0.0,
+    'totalOrdersCount': 0,
+  };
+
+  // Query the sum of paid_amount grouped by payment method for this session and today
+  final paymentMethodResults = db.select('''
+    SELECT o.payment_method AS payment_method_name, SUM(o.paid_amount) AS total_paid
+    FROM orders o
+    WHERE substr(o.date, 1, 10) = ? AND o.session_id = ?
+    GROUP BY o.payment_method
+  ''', [todayDateString, sessionId]);
+
+  for (final row in paymentMethodResults) {
+    final String? methodName = row['payment_method_name'] as String?;
+    final double totalPaid = (row['total_paid'] as num?)?.toDouble() ?? 0.0;
+    if (methodName != null) {
+      final normalizedMethod = methodName.trim().toLowerCase();
+      print('DEBUG: Payment method name: "$methodName", normalized: "$normalizedMethod", totalPaid: $totalPaid');
+      if (totals.containsKey(normalizedMethod)) {
+        totals[normalizedMethod] = totalPaid;
+      } else {
+        print('DEBUG: Key "$normalizedMethod" not found in totals map');
+      }
+    }
+  }
+
+  // Query the total and count of all orders for this session and today
+  final overallDailyResults = db.select('''
+    SELECT SUM(total) AS daily_total, COUNT(id) AS daily_count
+    FROM orders
+    WHERE substr(date, 1, 10) = ? AND session_id = ?
+  ''', [todayDateString, sessionId]);
+
+  if (overallDailyResults.isNotEmpty) {
+    totals['totalOrdersAmount'] = (overallDailyResults.first['daily_total'] as num?)?.toDouble() ?? 0.0;
+    totals['totalOrdersCount'] = (overallDailyResults.first['daily_count'] as int?) ?? 0;
+  }
+
+  return totals;
+}
+
+
 
   void close() {
     db.dispose();

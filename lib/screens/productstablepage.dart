@@ -62,7 +62,7 @@ class _ProductstablepageState extends State<Productstablepage> {
 
     // Set initial filter label based on parent prop
     _updateFilterLabel(_currentShowOnlyInStock);
-  syncWithServer();
+
     _initializeData();
   }
 
@@ -124,10 +124,11 @@ class _ProductstablepageState extends State<Productstablepage> {
   Future<void> _fetchRawProductsFromLocalDb() async {
     try {
       final productDb = ProductSQLiteHelper();
-   final localProducts = await productDb.fetchProducts(); // Fetches all products
+      final localProducts = await productDb.fetchProducts(); // Fetches all products
       setState(() {
         _allProducts = localProducts;
       });
+      productDb.close();
     } catch (e) {
       _showError('Failed to load products from local DB: $e');
       setState(() {
@@ -135,36 +136,6 @@ class _ProductstablepageState extends State<Productstablepage> {
       });
     }
   }
-Future<void> syncWithServer() async {
-  final box = await Hive.openBox('login');
-  final sessionId = box.get('session_id') ?? '';
-  if (sessionId.isEmpty) return;
-
-  final url = '${baseurl}api/product.template?query={id,display_name,taxes_id{id,name},default_code,pos_categ_ids{id,name},list_price,qty_available}';
-
-  try {
-    final response = await http.get(
-      Uri.parse(url),
-      headers: {
-        HttpHeaders.cookieHeader: sessionId.startsWith('session_id=') ? sessionId : 'session_id=$sessionId',
-        HttpHeaders.contentTypeHeader: 'application/json',
-      },
-    );
-
-    if (response.statusCode == 200) {
-      final List data = jsonDecode(response.body)['result'];
-      final productDb = ProductSQLiteHelper();
-      // await ProductSQLiteHelper().updateStockAfterOrder(cart);
-      // print(response.body);
-      // print("✅ Sync successful, updating local DB with ${data.length} products");
-      // print(productDb.debugPrintAllProducts());
-      
-      await productDb.insertProducts(List<Map<String, dynamic>>.from(data)); // Update local
-    }
-  } catch (e) {
-    print("❌ Sync failed: $e");
-  }
-}
 
   // Central method to apply all filters, then sort, then paginate
   void _applyAllFiltersSortAndPaginate() {
@@ -604,27 +575,41 @@ void _showError(String message) {
                                           DataCell(Text(category)),
                                           DataCell(Text('₹${price.toStringAsFixed(2)}$unit')),
                                           DataCell(Text(taxList)),
-                                          DataCell(
-                                            Container(
-                                              padding: EdgeInsets.symmetric(
-                                                  horizontal: isCompact ? 8 : 10, vertical: isCompact ? 4 : 6),
-                                              decoration: BoxDecoration(
-                                                color: stock > 0 ? Colors.green.shade50 : Colors.red.shade50,
-                                                borderRadius: BorderRadius.circular(6),
-                                                border:
-                                                    Border.all(color: stock > 0 ? Colors.green.shade200 : Colors.red.shade200),
-                                              ),
-                                              child: Text(
-                                                stock > 0 ? '$stock In Stock' : 'Out of Stock',
-                                                style: TextStyle(
-                                                  fontSize: isCompact ? 11 : 13,
-                                                  fontWeight: FontWeight.w600,
-                                                  fontFamily: 'Arial',
-                                                  color: stock > 0 ? Colors.green.shade800 : Colors.red.shade800,
-                                                ),
-                                              ),
-                                            ),
-                                          ),
+DataCell(
+  Align(
+    alignment: Alignment.centerRight, // 👈 aligns content to start
+    child: Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+      decoration: BoxDecoration(
+        color: stock > 0 ? const Color.fromARGB(255, 25, 167, 29).withOpacity(0.8) : Colors.red.withOpacity(0.8),
+        borderRadius: BorderRadius.circular(8),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.25),
+            blurRadius: 4,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Text(
+        stock > 0 ? '$stock' : '0',
+        style: const TextStyle(
+          color: Colors.white,
+          fontWeight: FontWeight.w500,
+          fontSize: 12,
+          fontFamily: 'Arial',
+          shadows: [
+            Shadow(
+              blurRadius: 3,
+              color: Colors.black45,
+              offset: Offset(0, 1),
+            ),
+          ],
+        ),
+      ),
+    ),
+  ),
+),
                                           DataCell(
                                             IconButton(
                                               icon: const Icon(Icons.remove_red_eye),

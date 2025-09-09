@@ -20,25 +20,39 @@ class InvoicePage extends StatefulWidget {
   final double paidCash;
   final double paidCard;
   final double paidBank;
+  final double paidCustomerAccount;
   final double sgstAmount;
   final double cgstAmount;
   final String shopSessionId;
+  
   final double totalTaxAmount;
   final String paymentMode;
   final String customerName;
   final String customerPhone;
   final Map<String, dynamic> posConfig;
   final int posId;
+  final double totalGst;
   final String orderId;
+  final int customerId;
+  final String sequenceNumber;
   final dynamic sessionState;
+  final int paymentOptionId;
+  final int journalId;
+  final String? shopOwnerId;
+  
 
   const InvoicePage({
     super.key,
     required this.cart,
     required this.total,
+    this.shopOwnerId,
+    required this.paymentOptionId,
+    required this.journalId,
     required this.productId,
     required this.paidCash,
     required this.paidCard,
+    required this.paidCustomerAccount,
+    required this.totalGst,
     required this.shopSessionId,
     required this.paidBank,
     required this.sgstAmount,
@@ -46,9 +60,11 @@ class InvoicePage extends StatefulWidget {
     required this.totalTaxAmount,
     required this.paymentMode,
     required this.customerName,
+    required this.customerId,
     required this.customerPhone,
     required this.posConfig,
     required this.posId,
+    required this.sequenceNumber,
     required this.orderId,
     required this.sessionState,
   });
@@ -66,7 +82,7 @@ class _InvoicePageState extends State<InvoicePage> {
 @override
 void initState() {
   super.initState();
-  print("ORDER ID: ${widget.orderId}");
+  print("owner: ${widget.shopOwnerId}");
   initializeSession(); // async logic goes here
 }
 
@@ -101,52 +117,53 @@ void listenToConnectivityChanges() {
 
   });
 }
-Future<Map<int, String>> fetchProductLotMap() async {
-  // Open Hive box & get stored session ID
+
+
+
+
+Future<Map<int, List<String>>> fetchProductLotMap() async {
   final box = await Hive.openBox('login');
   final rawSession = box.get('session_id');
 
-  // If no session, stop early
   if (rawSession == null) {
     debugPrint('⚠️ Session not found. Sync with server aborted.');
     return {};
   }
 
-  // Ensure we store the correct cookie format
+  // Ensure proper cookie format
   final sessionId = rawSession.contains('session_id=')
       ? rawSession
       : 'session_id=$rawSession';
 
   try {
-    // API call with cookie header
-    final response = await http
-        .get(
-          Uri.parse("$baseurl/api/stock.lot?query={product_id,name}"),
-          headers: {
-            HttpHeaders.cookieHeader: sessionId,
-            HttpHeaders.contentTypeHeader: 'application/json',
-          },
-        )
-        .timeout(const Duration(seconds: 15)); // ⏳ Timeout
+    final response = await http.get(
+      Uri.parse("$baseurl/api/stock.lot?query={product_id,name}"),
+      headers: {
+        HttpHeaders.cookieHeader: sessionId,
+        HttpHeaders.contentTypeHeader: 'application/json',
+      },
+    ).timeout(const Duration(seconds: 15));
 
     if (response.statusCode == 200) {
       final data = json.decode(response.body);
 
-      // Validate expected structure
       if (data is! Map || !data.containsKey('result')) {
         throw Exception("Invalid API response structure");
       }
 
       final List result = data['result'];
-      Map<int, String> lotMap = {};
+      Map<int, List<String>> lotMap = {};
 
       for (var lot in result) {
         int? productId = lot['product_id'];
         String? name = lot['name'];
 
         if (productId != null && name != null) {
-          // Store first lot per product
-          lotMap.putIfAbsent(productId, () => name);
+          // Group lots by productId
+          lotMap.putIfAbsent(productId, () => []);
+          if (!lotMap[productId]!.contains(name)) {
+            lotMap[productId]!.add(name);
+          }
         }
       }
 
@@ -154,14 +171,11 @@ Future<Map<int, String>> fetchProductLotMap() async {
       return lotMap;
     } else {
       throw Exception(
-        "Server returned ${response.statusCode}: ${response.reasonPhrase}",
-      );
+          "Server returned ${response.statusCode}: ${response.reasonPhrase}");
     }
   } catch (e, stackTrace) {
     debugPrint("❌ Error fetching lot numbers: $e");
     debugPrint(stackTrace.toString());
-
-    // Return empty map so POS flow still works without crashing
     return {};
   }
 }
@@ -221,6 +235,7 @@ Future<void> syncUnsyncedOrders() async {
 }
 
 Future<bool> postOrderToServer(Map<String, dynamic> order) async {
+ final subtotal = widget.cart.fold(0.0, (sum, item) => sum + (item['list_price'] * item['quantity']));
  // Replace with your config
   final url = '$baseurl/web/dataset/call_kw/pos.order/create_from_ui';
 
@@ -249,59 +264,53 @@ final odooOrder = {
     "args": [
       [
         {
-            "to_invoice": true,
-       "create_picking": true,
-
+          "to_invoice": true,
+          "create_picking": true,
           "data": {
             "name": widget.orderId,
             "uid": "abc123xyz",
-            "amount_total": order['total']?.toDouble() ?? 0.0,
-            "amount_tax": order['total_tax_amount']?.toDouble() ?? 0.0,
-            "amount_paid": (order['paid_cash']?.toDouble() ?? 0.0) +
-                (order['paid_card']?.toDouble() ?? 0.0) +
-                (order['paid_bank']?.toDouble() ?? 0.0),
+            "amount_total": double.parse((subtotal + widget.totalGst).toStringAsFixed(2)),
+            "amount_tax": double.parse(widget.totalGst.toStringAsFixed(2)),
+            "amount_paid": double.parse((subtotal + widget.totalGst).toStringAsFixed(2)), // match total
             "amount_return": 0.0,
-            "sequence_number": order['sequence_number'] ?? "001",
+            "sequence_number": widget.sequenceNumber,
             "date_order": DateFormat('yyyy-MM-dd HH:mm:ss').format(DateTime.now()),
-            "statement_ids": order['payments']?.map((payment) {
-              return [
-                0,
-                0,
-                {
-                  "journal_id": 1,
-                  "amount": payment['amount']?.toDouble() ?? 0.0,
-                  "payment_method_id": payment['payment_method_id'],
-                  "name": DateFormat('yyyy-MM-dd HH:mm:ss').format(DateTime.now()),
-                }
-              ];
-            }).toList() ?? [], // This logic is more robust for multiple payments
-            "partner_id":  3,
-            "session_id": 4, // THIS IS A KEY FIX
-            "pricelist_id":  1,
-            "pos_session_id": 1, // THIS IS A KEY FIX
-            "to_invoice": false,
-            "user_id": 8,
-            "company_id":  1,
-            "fiscal_position_id":  null,
+            "statement_ids": [
+              [0, 0, {
+                "journal_id": widget.journalId,
+                "amount": double.parse((subtotal + widget.totalGst).toStringAsFixed(2)), // must equal amount_total
+                "payment_method_id": widget.paymentOptionId,
+                "name": DateFormat('yyyy-MM-dd HH:mm:ss').format(DateTime.now()),
+              }]
+            ],
+            "partner_id": widget.customerId,
+            "pos_shop_id": widget.posId,
+            "pricelist_id": 1,
+            "user_id": widget.shopOwnerId,
+            "company_id": 1,
+            "fiscal_position_id": null,
             "location_id": 8,
+            "picking_type_id": 11,
             "lines": order['items']?.map((item) {
-            String? lotName = lotNumberMap[item['id']];
+              List<String>? lots = lotNumberMap[item['product_id']];
+              String? selectedLot;
+              if (lots != null && lots.isNotEmpty) {
+                selectedLot = lots.first;
+              }
               return [
                 0,
                 0,
                 {
-                  "product_id": item['product_id'] ,
+                  "product_id": item['product_id'],
                   "full_product_name": item['product_name'] ?? "Product",
-                  "qty": item['quantity']?.toDouble() ?? 1.0,
+                  "qty": item['quantity']?.toDouble() ?? 1,
                   "price_unit": item['unit_price']?.toDouble() ?? 0.0,
-                  "discount": 0.0,
+                  "discount": 0,
                   "price_subtotal": item['item_total']?.toDouble() ?? 0.0,
                   "price_subtotal_incl": item['item_total']?.toDouble() ?? 0.0,
-                "pack_lot_ids": (lotName != null && lotName.isNotEmpty)
-          ? [
-              [0, 0, {"lot_name": lotName}]
-            ]
-          : [] 
+                  "pack_lot_ids": (selectedLot != null && selectedLot.isNotEmpty)
+                      ? [[0, 0, {"lot_name": selectedLot}]]
+                      : []
                 }
               ];
             }).toList() ?? []
@@ -317,8 +326,9 @@ final odooOrder = {
       }
     }
   },
-  "id": 1,
+  "id": 1
 };
+
     print('Odoo Order Payload: ${jsonEncode(odooOrder)}');
 
     final response = await http.post(
@@ -427,13 +437,43 @@ void syncPendingOrders() async {
     final cgstAmount = subtotal * cgstRate;
     final totalTaxAmount = sgstAmount + cgstAmount;
     final total = subtotal + totalTaxAmount;
-    final totalItems = widget.cart.fold<int>(0, (sum, item) => sum + item['quantity'] as int);
+   
     final pagePixelWidth = A4_WIDTH_IN_INCHES * DPI;
 
 
+final totalItems = widget.cart.fold<int>(0, (sum, item) => sum + (item['quantity'] as int));
+final subtotalFromCart = widget.cart.fold(0.0, (sum, item) => sum + (item['list_price'] * item['quantity']));
+
+// Calculate discount amount if any
+final discountAmount = (subtotalFromCart - (widget.total - (widget.totalGst ?? 0))).clamp(0.0, double.infinity);
+
+// For GST %, use passed values safely
+double gstPercentage = 0.0;
+if (subtotalFromCart > 0) {
+  gstPercentage = ((widget.totalGst ?? 0) / subtotalFromCart) * 100;
+}
+
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Invoice'),
+            appBar: AppBar(
+        title: const Text(
+          'Invoice',
+          style: TextStyle(
+            fontFamily: 'Arial',
+            color: Colors.white,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        flexibleSpace: Container(
+          decoration: const BoxDecoration(
+            gradient: LinearGradient(
+              colors: [Color.fromARGB(255, 44, 145, 113), Color(0xFF185A9D)],
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+            ),
+          ),
+        ),
+        backgroundColor: Colors.transparent,
+        iconTheme: const IconThemeData(color: Colors.white),
         actions: [
           IconButton(
             icon: const Icon(Icons.shopping_bag),
@@ -466,6 +506,13 @@ void syncPendingOrders() async {
         : widget.posConfig['shop_owner_id'].toString()
   };
 
+    print("Payment Method: ${widget.paymentMode}");
+  print("Cash Paid: ${widget.paidCash}");
+  print("Bank Paid: ${widget.paidBank}");
+  print("Card Paid: ${widget.paidCard}");
+  print("Customer Account Paid: ${widget.paidCustomerAccount}");
+
+
   final online = await isOnline();
 
   bool posted = false;
@@ -492,6 +539,7 @@ print(encoder.convert(orderData));
     context,
     MaterialPageRoute(
       builder: (context) => HomePage(
+        shopCode: widget.posConfig['shop_code'] ?? '',
         posConfig: widget.posConfig,
         posId: widget.posId,
         sessionState: widget.sessionState,
@@ -501,7 +549,7 @@ print(encoder.convert(orderData));
 },
           )
         ],
-      ),
+          ),
       body: Center(
         child: Column(
           children: [
@@ -571,76 +619,69 @@ print(encoder.convert(orderData));
                           ],
                         ),
                         const SizedBox(height: 20),
-                        Align(
-                          alignment: Alignment.centerRight,
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.end,
-                            children: [
-                              Row(
-                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                children: [
-                                  const Text('Net Total:', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-                                  Text('₹${subtotal.toStringAsFixed(2)}',
-                                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-                                ],
-                              ),
-                              const DottedLine(dashColor: Colors.grey),
-                            ],
-                          ),
-                        ),
-                        Align(
-                          alignment: Alignment.centerRight,
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.end,
-                            children: [
-                              Text('Total Items: $totalItems', style: const TextStyle(fontWeight: FontWeight.bold)),
-                              Text('Subtotal: ₹${subtotal.toStringAsFixed(2)}'),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 20),
-                        Center(
-                          child: Column(
-                            children: [
-                              const DottedLine(dashColor: Colors.black54),
-                              const Text('Inclusive of GST TAX ', style: TextStyle(fontSize: 12)),
-                              const Text('GST Summary - Details',
-                                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-                              const SizedBox(height: 10),
-                              Table(
-                                border: TableBorder.all(color: Colors.grey.shade300),
-                                columnWidths: const {
-                                  0: FlexColumnWidth(3),
-                                  1: FlexColumnWidth(2),
-                                  2: FlexColumnWidth(2),
-                                  3: FlexColumnWidth(2),
-                                },
-                                children: [
-                                  _buildTaxTableRow(['Tax', 'Amount', 'Base', 'Total'], isHeader: true),
-                                  _buildTaxTableRow([
-                                    'SGST 5%',
-                                    sgstAmount.toStringAsFixed(2),
-                                    subtotal.toStringAsFixed(2),
-                                    (subtotal + sgstAmount).toStringAsFixed(2),
-                                  ]),
-                                  _buildTaxTableRow([
-                                    'CGST 5%',
-                                    cgstAmount.toStringAsFixed(2),
-                                    subtotal.toStringAsFixed(2),
-                                    (subtotal + cgstAmount).toStringAsFixed(2),
-                                  ]),
-                                  _buildTaxTableRow([
-                                    '',
-                                    totalTaxAmount.toStringAsFixed(2),
-                                    subtotal.toStringAsFixed(2),
-                                    total.toStringAsFixed(2),
-                                  ], isTotalRow: true),
-                                ],
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 30),
+Align(
+  alignment: Alignment.centerRight,
+  child: Column(
+    crossAxisAlignment: CrossAxisAlignment.end,
+    children: [
+     
+      if (discountAmount > 0)
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          // children: [
+          //   const Text('Discount:', style: TextStyle(fontSize: 12, color: Colors.green)),
+          //   Text('-₹${discountAmount.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12, color: Colors.green)),
+          // ],
+        ),
+      Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Text('Total Items: $totalItems', style: const TextStyle(fontWeight: FontWeight.bold)),
+          Text('Subtotal: ₹${subtotalFromCart.toStringAsFixed(2)}'),
+        ],
+      ),
+       Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          const Text('Net Total:', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+          Text(widget.total.toStringAsFixed(2),
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+        ],
+      ),
+      const SizedBox(height: 4),
+      const SizedBox(height: 20),
+      const DottedLine(dashColor: Colors.black54),
+      const Text('Inclusive of GST TAX ', style: TextStyle(fontSize: 12)),
+      const Text('GST Summary - Details',
+          style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+      const SizedBox(height: 10),
+      Table(
+        border: TableBorder.all(color: Colors.grey.shade300),
+        columnWidths: const {
+          0: FlexColumnWidth(3),
+          1: FlexColumnWidth(2),
+          2: FlexColumnWidth(2),
+          3: FlexColumnWidth(2),
+        },
+        children: [
+          _buildTaxTableRow(['Tax', 'Amount', 'Base', 'Total'], isHeader: true),
+          _buildTaxTableRow([
+            'Tax ${gstPercentage.toStringAsFixed(2)}%',
+            (widget.totalGst ?? 0).toStringAsFixed(2),
+            subtotalFromCart.toStringAsFixed(2),
+            widget.total.toStringAsFixed(2),
+          ]),
+          _buildTaxTableRow([
+            '',
+            (widget.totalGst ?? 0).toStringAsFixed(2),
+            subtotalFromCart.toStringAsFixed(2),
+            widget.total.toStringAsFixed(2),
+          ], isTotalRow: true),
+        ],
+      ),
+    ],
+  ),
+),                      
                         Center(
                           child: Column(
                             children: const [

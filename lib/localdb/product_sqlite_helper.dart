@@ -11,6 +11,7 @@ class ProductSQLiteHelper {
   Database? _db;
   bool _isInitialized = false;
 
+  /// Ensure DB is initialized
   Future<void> _ensureDbInitialized() async {
     if (_isInitialized && _db != null) return;
 
@@ -36,102 +37,97 @@ class ProductSQLiteHelper {
     _isInitialized = true;
   }
 
-  // Future<double> getStockForProduct(int productId) async {
-  //   await _ensureDbInitialized();
-  //   final result = _db!.select(
-  //     'SELECT qty_available FROM products WHERE id = ?',
-  //     [productId],
-  //   );
-  //   return result.isNotEmpty
-  //       ? (result.first['qty_available'] as num).toDouble()
-  //       : 0.0;
-  // }
+  /// Reduce stock after order
+  Future<void> reduceStock(int productId, double quantity) async {
+    await _ensureDbInitialized();
+    try {
+      _db!.execute('BEGIN TRANSACTION;');
+      _db!.execute(
+        '''
+        UPDATE products
+        SET qty_available = CASE 
+                              WHEN qty_available >= ? THEN qty_available - ? 
+                              ELSE 0 
+                            END
+        WHERE id = ?;
+        ''',
+        [quantity, quantity, productId],
+      );
+      _db!.execute('COMMIT;');
+    } catch (e) {
+      _db!.execute('ROLLBACK;');
+      print('⚠️ Failed to reduce stock: $e');
+    }
+  }
 
-  // Future<void> updateStockAfterOrder(List<Map<String, dynamic>> cartItems) async {
-  //   await _ensureDbInitialized();
-  //   try {
-  //     _db!.execute('BEGIN TRANSACTION;');
-  //     for (final item in cartItems) {
-  //       final int productId = item['id'];
-  //       final double qtySold = (item['quantity'] ?? 0).toDouble();
+  /// Fetch all products
+  Future<List<Map<String, dynamic>>> fetchProducts() async {
+    await _ensureDbInitialized();
+    final result = _db!.select('SELECT * FROM products;');
+    return result.map(_mapRowToProduct).toList();
+  }
 
-  //       _db!.execute(
-  //         '''
-  //         UPDATE products
-  //         SET qty_available = qty_available - ?
-  //         WHERE id = ?;
-  //         ''',
-  //         [qtySold, productId],
-  //       );
-  //     }
-  //     _db!.execute('COMMIT;');
-  //   } catch (e) {
-  //     _db!.execute('ROLLBACK;');
-  //     print('⚠️ Failed to update stock: $e');
-  //   }
-  // }
-
+  /// Fetch products by category
   Future<List<Map<String, dynamic>>> fetchProductsByCategory(int categoryId) async {
     await _ensureDbInitialized();
     final result = _db!.select(
       'SELECT * FROM products WHERE category_id = ?;',
       [categoryId],
     );
-
-    return result.map((row) => _mapRowToProduct(row)).toList();
+    return result.map(_mapRowToProduct).toList();
   }
 
+  /// Insert or update products (preserves local qty if exists)
   Future<void> insertProducts(List<Map<String, dynamic>> products) async {
     await _ensureDbInitialized();
     final db = _db!;
+    db.execute('BEGIN TRANSACTION;');
+    try {
+      for (var product in products) {
+        final id = product['id'];
+        final existing = db.select('SELECT qty_available FROM products WHERE id = ?', [id]);
+        double qtyToInsert = (product['qty_available'] ?? 0).toDouble();
 
-    for (var product in products) {
-      final id = product['id'];
+        if (existing.isNotEmpty) {
+          final localQty = existing.first['qty_available'];
+          qtyToInsert = (localQty is num) ? localQty.toDouble() : qtyToInsert;
+        }
 
-      final existing = db.select('SELECT qty_available FROM products WHERE id = ?', [id]);
-      double qtyToInsert = (product['qty_available'] ?? 0).toDouble();
+        final categList = product['pos_categ_ids'];
+        final category = (categList is List && categList.isNotEmpty && categList[0] is Map)
+            ? categList[0] as Map<String, dynamic>
+            : {'id': null, 'name': 'No Category'};
 
-      if (existing.isNotEmpty) {
-        final localQty = existing.first['qty_available'];
-        qtyToInsert = (localQty is num) ? localQty.toDouble() : 0.0;
+        final taxList = product['taxes_id'];
+        final tax = (taxList is List && taxList.isNotEmpty && taxList[0] is Map)
+            ? taxList[0] as Map<String, dynamic>
+            : {'id': null, 'name': null};
+
+        db.execute('''
+          INSERT OR REPLACE INTO products (
+            id, display_name, list_price, qty_available, default_code,
+            category_id, category_name, tax_id, tax_name, synced_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'));
+        ''', [
+          id,
+          product['display_name'] ?? 'Unnamed',
+          product['list_price'] ?? 0.0,
+          qtyToInsert,
+          product['default_code'] ?? '',
+          category['id'],
+          category['name'],
+          tax['id'],
+          tax['name'],
+        ]);
       }
-
-final categList = product['pos_categ_ids'];
-final category = (categList is List && categList.isNotEmpty && categList[0] is Map)
-    ? categList[0] as Map<String, dynamic>
-    : {'id': null, 'name': 'No Category'};
-
-final taxList = product['taxes_id'];
-final tax = (taxList is List && taxList.isNotEmpty && taxList[0] is Map)
-    ? taxList[0] as Map<String, dynamic>
-    : {'id': null, 'name': null};
-
-db.execute('''
-  INSERT OR REPLACE INTO products (
-    id, display_name, list_price, qty_available, default_code,
-    category_id, category_name, tax_id, tax_name, synced_at
-  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
-''', [
-  id,
-  product['display_name'] ?? 'Unnamed',
-  product['list_price'],
-  qtyToInsert,
-  product['default_code'] ?? '',
-  category['id'],
-  category['name'],
-  tax['id'],
-  tax['name'],
-]);
-
+      db.execute('COMMIT;');
+    } catch (e) {
+      db.execute('ROLLBACK;');
+      print('⚠️ Insert products failed: $e');
     }
   }
 
-  Future<List<Map<String, dynamic>>> fetchProducts() async {
-    await _ensureDbInitialized();
-    final result = _db!.select('SELECT * FROM products');
-    return result.map((row) => _mapRowToProduct(row)).toList();
-  }
-
+  /// Map SQLite row to product map
   Map<String, dynamic> _mapRowToProduct(Row row) {
     return {
       'id': row['id'],
@@ -152,60 +148,78 @@ db.execute('''
     };
   }
 
-Future<void> debugPrintAllProducts() async {
-  await _ensureDbInitialized();
-  final result = _db!.select('SELECT * FROM products');
+  /// Full sync from server (overwrites local qty & price)
+  Future<void> fullSyncProductsFromServer(List<Map<String, dynamic>> serverProducts) async {
+    await _ensureDbInitialized();
+    final db = _db!;
+    db.execute('BEGIN TRANSACTION;');
+    try {
+      final serverIds = serverProducts.map((p) => p['id']).toList();
 
-  if (result.isEmpty) {
-    print('❌ No product data found in SQLite.');
-    return;
+      // Delete local products not in server
+      if (serverIds.isNotEmpty) {
+        db.execute('DELETE FROM products WHERE id NOT IN (${serverIds.join(',')});');
+      } else {
+        db.execute('DELETE FROM products;');
+      }
+
+      // Insert / update
+      for (var product in serverProducts) {
+        final categList = product['pos_categ_ids'];
+        final category = (categList is List && categList.isNotEmpty && categList[0] is Map)
+            ? categList[0] as Map<String, dynamic>
+            : {'id': null, 'name': 'No Category'};
+
+        final taxList = product['taxes_id'];
+        final tax = (taxList is List && taxList.isNotEmpty && taxList[0] is Map)
+            ? taxList[0] as Map<String, dynamic>
+            : {'id': null, 'name': null};
+
+        db.execute('''
+          INSERT INTO products (
+            id, display_name, list_price, qty_available, default_code,
+            category_id, category_name, tax_id, tax_name, synced_at
+          )
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+          ON CONFLICT(id) DO UPDATE SET
+            display_name = excluded.display_name,
+            list_price = excluded.list_price,
+            qty_available = excluded.qty_available,
+            default_code = excluded.default_code,
+            category_id = excluded.category_id,
+            category_name = excluded.category_name,
+            tax_id = excluded.tax_id,
+            tax_name = excluded.tax_name,
+            synced_at = datetime('now');
+        ''', [
+          product['id'],
+          product['display_name'] ?? 'Unnamed',
+          product['list_price'] ?? 0.0,
+          product['qty_available'] ?? 0.0,
+          product['default_code'] ?? '',
+          category['id'],
+          category['name'],
+          tax['id'],
+          tax['name'],
+        ]);
+      }
+
+      db.execute('COMMIT;');
+      print("✅ Full sync complete.");
+    } catch (e) {
+      db.execute('ROLLBACK;');
+      print("⚠️ Full sync failed: $e");
+    }
   }
 
-  print('📦 SQLite3 Product Data (Formatted Table):');
-  print('| ID  | Name                 | Price     | Category ID | Category Name      | Tax ID | Synced At            |');
-  print('|-----|----------------------|-----------|-------------|---------------------|--------|-----------------------|');
-
-  for (final row in result) {
-    final id = row['id'];
-    final name = (row['display_name'] ?? '').toString().padRight(22).substring(0, 22);
-    final price = (row['list_price']?.toString() ?? '0.00').padRight(9);
-    final categoryId = row['category_id']?.toString().padRight(11) ?? '';
-    final categoryName = (row['category_name'] ?? '').toString().padRight(19).substring(0, 19);
-    final taxId = row['tax_id']?.toString().padRight(6) ?? '';
-    final syncedAt = (row['synced_at'] ?? '').toString().padRight(21).substring(0, 21);
-
-    print('| ${id.toString().padRight(4)} | $name | $price | $categoryId | $categoryName | $taxId | $syncedAt |');
+  /// Clear all products
+  Future<void> clearProducts() async {
+    await _ensureDbInitialized();
+    _db!.execute('DELETE FROM products;');
+    print('✅ All product data cleared.');
   }
-}
 
-Future<void> clearProducts() async {
-  await _ensureDbInitialized();
-  _db!.execute('DELETE FROM products;');
-  print('✅ Old product data cleared successfully.');
-}
-
-
-Future<List<Map<String, dynamic>>> fetchProductsWithLocalPrice() async {
-  await _ensureDbInitialized();
-
-  // This assumes your local prices table is called "local_prices"
-  // and has columns: product_id, local_shop_price
-  final result = _db!.select('''
-    SELECT p.*,
-           COALESCE(lp.local_shop_price, p.list_price) AS display_price
-    FROM products p
-    LEFT JOIN local_prices lp 
-           ON p.id = lp.product_id;
-  ''');
-
-  return result.map((row) {
-    final product = _mapRowToProduct(row);
-    product['display_price'] = row['display_price'];
-    return product;
-  }).toList();
-}
-
-
+  /// Close DB
   void close() {
     _db?.dispose();
     _db = null;

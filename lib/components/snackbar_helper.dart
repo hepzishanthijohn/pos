@@ -9,6 +9,8 @@ void showCustomSnackBar({
   Duration duration = const Duration(seconds: 3),
   bool isError = false,
 }) {
+  final screenWidth = MediaQuery.of(context).size.width;
+
   final snackBar = SnackBar(
     behavior: SnackBarBehavior.floating,
     duration: duration,
@@ -18,7 +20,10 @@ void showCustomSnackBar({
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
         ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 400),
+          constraints: BoxConstraints(
+            // For mobile: use ~90% of screen width, but cap at 400 for large screens
+            maxWidth: screenWidth < 380 ? screenWidth * 0.9 : 300,
+          ),
           child: Material(
             elevation: 6,
             borderRadius: BorderRadius.circular(14),
