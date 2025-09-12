@@ -6,6 +6,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:hive/hive.dart';
 import 'package:rcspos/localdb/customersqlitehelper.dart';
+import 'package:rcspos/services/customer_service.dart';
 import 'package:rcspos/utils/urls.dart';
 
 
@@ -17,6 +18,7 @@ class CreateCustomerPage extends StatefulWidget {
 }
 
 class _CreateCustomerPageState extends State<CreateCustomerPage> {
+    final CustomerService _customerService = CustomerService();
   late final Customersqlitehelper customerHelper;
 
   final _formKey = GlobalKey<FormState>();
@@ -157,7 +159,7 @@ void _onCreatePressed() async {
   final name = nameController.text.trim();
   final phone = phoneController.text.trim();
 
-  // Check if phone number already exists
+  // Check if phone number already exists locally
   if (await customerHelper.isPhoneExists(phone)) {
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('This customer with this number already exists')),
@@ -165,7 +167,7 @@ void _onCreatePressed() async {
     return;
   }
 
-  // The entire logic should be within the confirmation dialog
+  // Show confirmation dialog
   await showDialog<void>(
     context: context,
     builder: (ctx) => AlertDialog(
@@ -178,13 +180,14 @@ void _onCreatePressed() async {
         ),
         ElevatedButton(
           onPressed: () async {
-            // All customer creation and saving logic goes here
             Navigator.of(ctx).pop(); // Close the dialog immediately
 
             final customerData = {
               'name': nameController.text.trim(),
               'phone': phoneController.text.trim(),
-              'email': emailController.text.trim().isNotEmpty ? emailController.text.trim() : null,
+              'email': emailController.text.trim().isNotEmpty
+                  ? emailController.text.trim()
+                  : null,
               'company_type': _selectedType,
               'contact_address': [
                 contactAddressController.text.trim(),
@@ -202,22 +205,48 @@ void _onCreatePressed() async {
               }
             };
 
-            // Store customer locally using SQLite helper
-            final localSuccess = await storeCustomerLocally(customerData);
+            bool localSuccess = false;
+            bool serverSuccess = false;
 
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text(
-                  localSuccess
-                      ? "✅ Customer created locally successfully!"
-                      : "❌ Failed to save customer locally.",
+            // 1️⃣ Save locally first
+            localSuccess = await storeCustomerLocally(customerData);
+
+            // 2️⃣ Then try to save on the server
+            try {
+              await _customerService.createCustomer(customerData);
+              serverSuccess = true;
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('✅ Customer created successfully on server!'),
+                  backgroundColor: Colors.green,
                 ),
-              ),
-            );
+              );
+            } catch (e) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text('⚠️ Failed to create customer on server: $e'),
+                  backgroundColor: Colors.red,
+                ),
+              );
+            }
 
-            // Pop the current page after a successful local save
-            if (localSuccess) {
-              Navigator.of(context).pop(true);
+            // 3️⃣ Show final message
+            if (localSuccess && serverSuccess) {
+              Navigator.of(context).pop(true); // Close page if both succeed
+            } else if (localSuccess && !serverSuccess) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('✅ Customer saved locally, but server sync failed.'),
+                  backgroundColor: Colors.orange,
+                ),
+              );
+            } else if (!localSuccess) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('❌ Failed to save customer locally.'),
+                  backgroundColor: Colors.red,
+                ),
+              );
             }
           },
           child: const Text('Yes, Create'),

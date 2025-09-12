@@ -10,6 +10,7 @@ import 'package:rcspos/screens/CreditCustomersPage.dart';
 import 'package:rcspos/screens/createcustomer.dart';
 import 'package:rcspos/screens/editcustomer.dart'; // Ensure this exists and expects a 'Customer' object
 import 'package:rcspos/screens/home.dart';
+import 'package:rcspos/services/customer_service.dart';
 import 'package:rcspos/utils/urls.dart';
 import 'package:flutter/services.dart';
 import 'dart:async';
@@ -36,6 +37,7 @@ class CustomerPage extends StatefulWidget {
 }
 
 class _CustomerPageState extends State<CustomerPage> {
+  final CustomerService _customerService = CustomerService();
   late final Customersqlitehelper customerDbHelper;
   List<Customer> customers = [];
   int? _selectedCustomerId;
@@ -88,67 +90,29 @@ Future<void> _initializeDatabase() async {
 }
 
 
-
 Future<void> _syncCustomersWithServer() async {
   setState(() => isLoading = true);
-  final box = await Hive.openBox('login');
-  final session = box.get('session_id');
-
-  if (session == null) {
-    setState(() => isLoading = false);
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('No session found, cannot sync customers')),
-    );
-    return;
-  }
-
-  final apiUrl =
-      '$baseurl/api/res.partner?query={id,name,email,phone,contact_address,company_type}&filter=[["customer_rank",">=",0]]';
 
   try {
-    final response = await http.get(
-      Uri.parse(apiUrl),
-      headers: {
-        HttpHeaders.cookieHeader: session,
-        HttpHeaders.contentTypeHeader: 'application/json',
-      },
-    );
+    final customerList = await _customerService.fetchCustomersFromApi();
 
-    final decoded = jsonDecode(response.body); // <<== Add this!
+    setState(() {
+      customers = customerList;
+    });
 
-    if (response.statusCode == 200 && decoded is Map && decoded.containsKey('result')) {
-      final List<dynamic> apiCustomers = decoded['result'] ?? [];
-      final List<Customer> customerList =
-          apiCustomers.map((map) => Customer.fromMap(map as Map<String, dynamic>)).toList();
+    // Save to local DB
+    final customerMaps = customerList.map((customer) => {
+      'id': customer.id,
+      'name': customer.name,
+      'email': customer.email,
+      'phone': customer.phone,
+      'contact_address': customer.contactAddress,
+      'company_type': customer.companyType,
+    }).toList();
 
-      setState(() {
-        customers = customerList;
-      });
+    await customerDbHelper.insertCustomers(customerMaps);
+    await _loadCustomersFromLocal();
 
- 
-final customerMaps = customerList.map((customer) => {
-  'id': customer.id,
-  'name': customer.name,
-  'email': customer.email,
-  'phone': customer.phone,
-  'contact_address': customer.contactAddress,
-  'company_type': customer.companyType,
-  // Add any other needed fields here
-}).toList();
-
-
-      await customerDbHelper.insertCustomers(customerMaps);
-
-      // Load all customers from local DB to include unsynced local ones
-      await _loadCustomersFromLocal();
-
-    } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-            content:
-                Text('Failed to fetch customers: ${response.statusCode}')),
-      );
-    }
   } catch (e) {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text('Error fetching customers: $e')),
