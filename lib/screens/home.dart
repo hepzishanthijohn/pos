@@ -194,64 +194,60 @@ Future <void> syncWithServer() async {
   }
 }
 
-  void handleAddToCart(Map<String, dynamic> product) {
-    final int productId = product['id'];
-    final int newQty = product['quantity'] ?? 1;
+void handleAddToCart(Map<String, dynamic> product) {
+  final int productId = product['id'];
+  final index = cart.indexWhere((item) => item['id'] == productId);
 
-    double gstRate = 0.0;
-    final dynamic taxesId = product['taxes_id'];
+  // Get original total stock from ProductPage or fall back to qty_available
+  final originalStock = productPageKey.currentState?.originalQuantities[productId] ?? product['qty_available'] ?? 0;
 
-    if (taxesId is List && taxesId.isNotEmpty) {
-      final dynamic firstTax = taxesId.first;
+  // Current quantity already in cart
+  final currentQty = index >= 0 ? (cart[index]['quantity'] ?? 0) : 0;
 
-      if (firstTax is Map<String, dynamic> && firstTax.containsKey('amount')) {
-        gstRate = (firstTax['amount'] ?? 0).toDouble();
-      }
-    }
+  // Remaining stock = original - current cart qty
+  final remainingStock = originalStock - currentQty;
 
-    final price = (product['list_price'] ?? 0).toDouble();
-    final gstAmount = price * (gstRate / 100);
-
-    final productWithGst = Map<String, dynamic>.from(product);
-    productWithGst['gst'] = gstAmount;
-
-    setState(() {
-      if (product.containsKey('remove') && product['remove'] == true) {
-        cart.removeWhere((item) => item['id'] == productId);
-        addedProductIds.remove(productId);
-
-        // Restore original quantity in product list
-        final originalQty = productPageKey.currentState?.originalQuantities[productId] ?? 0;
-        final productIndex = productPageKey.currentState?.products.indexWhere((p) => p['id'] == productId) ?? -1;
-        if (productIndex >= 0) {
-          productPageKey.currentState?.setState(() {
-            productPageKey.currentState?.products[productIndex]['qty_available'] = originalQty;
-          });
-        }
-      } else {
-        final index = cart.indexWhere((item) => item['id'] == productId);
-        if (index >= 0) {
-          cart[index]['quantity'] = newQty;
-          cart[index]['gst'] = gstAmount;
-        } else {
-          cart.add(productWithGst);
-          addedProductIds.add(productId);
-        }
-
-        // Update quantity in product list
-        final productIndex = productPageKey.currentState?.products.indexWhere((p) => p['id'] == productId) ?? -1;
-        if (productIndex >= 0) {
-          final originalQty = productPageKey.currentState?.originalQuantities[productId] ?? 0;
-          final newQtyAvailable = originalQty - newQty;
-          productPageKey.currentState?.setState(() {
-            productPageKey.currentState?.products[productIndex]['qty_available'] = newQtyAvailable >= 0 ? newQtyAvailable : 0;
-          });
-        }
-      }
-    print('shopcode: ${widget.shopCode}');
-      print("🛒 Current cart: ${jsonEncode(cart)}");
-    });
+  if (remainingStock <= 0) {
+    showError('No more stock available for this product');
+    return;
   }
+
+  // Calculate GST
+  double gstRate = 0.0;
+  final dynamic taxesId = product['taxes_id'];
+    if (taxesId is List && taxesId.isNotEmpty) {
+      final taxId = taxesId.first;
+      final matchingTax = taxes.firstWhere(
+        (tax) => tax['id'] == taxId,
+        orElse: () => {'id': 0, 'amount': 0, 'name': 'No Tax'}, // default values
+      );
+      gstRate = (matchingTax['amount'] ?? 0).toDouble();
+    }
+  final price = (product['list_price'] ?? 0).toDouble();
+  final gstAmount = price * (gstRate / 100);
+
+  setState(() {
+    if (product.containsKey('remove') && product['remove'] == true) {
+      cart.removeWhere((item) => item['id'] == productId);
+      addedProductIds.remove(productId);
+    } else if (index >= 0) {
+      cart[index]['quantity'] = currentQty + 1;
+      cart[index]['gst'] = gstAmount;
+    } else {
+      final productWithGst = Map<String, dynamic>.from(product);
+      productWithGst['quantity'] = 1;
+      productWithGst['gst'] = gstAmount;
+      cart.add(productWithGst);
+      addedProductIds.add(productId);
+    }
+  });
+
+  // Update displayed stock in ProductPage
+  productPageKey.currentState?.updateQuantities(cart);
+
+  print('shopcode: ${widget.shopCode}');
+  print("🛒 Current cart: ${jsonEncode(cart)}");
+}
 
   Future<void> selectCustomer() async {
   
@@ -306,18 +302,7 @@ final updatedCart = await Navigator.push(
         });
 
         // Update product quantities in productpage
-        if (productPageKey.currentState != null) {
-          final state = productPageKey.currentState!;
-          for (var product in state.products) {
-            final productId = product['id'];
-            final originalQty = state.originalQuantities[productId] ?? 0;
-            final cartItem = updatedCart.firstWhere((item) => item['id'] == productId, orElse: () => {});
-            final cartQty = cartItem.isNotEmpty ? (cartItem['quantity'] ?? 0) : 0;
-            final newQtyAvailable = originalQty - cartQty;
-            product['qty_available'] = newQtyAvailable >= 0 ? newQtyAvailable : 0;
-          }
-          state.setState(() {});
-        }
+        productPageKey.currentState?.updateQuantities(updatedCart);
       },
     ),
   ),
@@ -333,18 +318,7 @@ if (updatedCart != null && updatedCart is List<Map<String, dynamic>>) {
   });
 
   // Update product quantities
-  if (productPageKey.currentState != null) {
-    final state = productPageKey.currentState!;
-    for (var product in state.products) {
-      final productId = product['id'];
-      final originalQty = state.originalQuantities[productId] ?? 0;
-      final cartItem = updatedCart.firstWhere((item) => item['id'] == productId, orElse: () => {});
-      final cartQty = cartItem.isNotEmpty ? (cartItem['quantity'] ?? 0) : 0;
-      final newQtyAvailable = originalQty - cartQty;
-      product['qty_available'] = newQtyAvailable >= 0 ? newQtyAvailable : 0;
-    }
-    state.setState(() {});
-  }
+  productPageKey.currentState?.updateQuantities(updatedCart);
 }
 
     if (updatedCart != null && updatedCart is List<Map<String, dynamic>>) {
@@ -395,7 +369,12 @@ if (updatedCart != null && updatedCart is List<Map<String, dynamic>>) {
         for (var product in state.products) {
           final productId = product['id'];
           final originalQty = state.originalQuantities[productId] ?? 0;
-          final cartItem = updatedCart.firstWhere((item) => item['id'] == productId, orElse: () => {});
+      final cartItem = cart.firstWhere(
+  (item) => item['id'] == productId,
+  orElse: () => <String, int>{'quantity': 0}, // Explicit int map
+);
+
+
           final cartQty = cartItem.isNotEmpty ? (cartItem['quantity'] ?? 0) : 0;
           final newQtyAvailable = originalQty - cartQty;
           product['qty_available'] = newQtyAvailable >= 0 ? newQtyAvailable : 0;
@@ -531,7 +510,11 @@ appBar: PreferredSize(
                               for (var product in state.products) {
                                 final productId = product['id'];
                                 final originalQty = state.originalQuantities[productId] ?? 0;
-                                final cartItem = updatedCart.firstWhere((item) => item['id'] == productId, orElse: () => {});
+                               final cartItem = cart.firstWhere(
+  (item) => item['id'] == productId,
+  orElse: () => <String, int>{'quantity': 0}, // Explicit int map
+);
+
                                 final cartQty = cartItem.isNotEmpty ? (cartItem['quantity'] ?? 0) : 0;
                                 final newQtyAvailable = originalQty - cartQty;
                                 product['qty_available'] = newQtyAvailable >= 0 ? newQtyAvailable : 0;
@@ -762,6 +745,9 @@ body: Container(
                 });
                 print('Total Products: $count'); // for debugging
               },
+          onProductsFetched: () {
+            productPageKey.currentState?.updateQuantities(cart);
+          },
         ),
       ),
       if (isDesktop) const VerticalDivider(width: 1),
@@ -789,6 +775,9 @@ body: Container(
       addedProductIds.clear();
       addedProductIds.addAll(updatedCart.map((item) => item['id'] as int));
     });
+
+    // Update product quantities
+    productPageKey.currentState?.updateQuantities(updatedCart);
   },
 ),
 

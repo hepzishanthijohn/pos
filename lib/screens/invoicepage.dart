@@ -9,6 +9,7 @@ import 'dart:io';
 import 'package:rcspos/localdb/orders_sqlite_helper.dart';
 import 'package:rcspos/localdb/purchaseDbHelper.dart';
 import 'package:rcspos/screens/home.dart';
+import 'package:rcspos/services/posconfig_service.dart';
 import 'package:rcspos/utils/urls.dart';
 const double A4_WIDTH_IN_INCHES = 8.27;
 const double DPI = 72.0;
@@ -77,13 +78,15 @@ class InvoicePage extends StatefulWidget {
 
 class _InvoicePageState extends State<InvoicePage> {
  
- @override
+ String servedByName = 'Loading...';
+  final _posConfigService = POSConfigService();
 
 @override
 void initState() {
   super.initState();
   print("owner: ${widget.shopOwnerId}");
   initializeSession(); // async logic goes here
+   _loadShopOwnerName();
 }
 
 Future<void> initializeSession() async {
@@ -108,6 +111,20 @@ Future<void> initializeSession() async {
     debugPrint("❌ Error: session_id is null or empty");
   }
 }
+
+ Future<void> _loadShopOwnerName() async {
+    try {
+      final name = await _posConfigService.getShopOwnerName();
+      setState(() {
+        servedByName = name;
+      });
+    } catch (e) {
+      setState(() {
+        servedByName = 'Unknown';
+      });
+    }
+  }
+
 
 void listenToConnectivityChanges() {
   Connectivity().onConnectivityChanged.listen((result) {
@@ -233,6 +250,8 @@ Future<void> syncUnsyncedOrders() async {
   var connectivityResult = await Connectivity().checkConnectivity();
   return connectivityResult != ConnectivityResult.none;
 }
+
+
 
 Future<bool> postOrderToServer(Map<String, dynamic> order) async {
  final subtotal = widget.cart.fold(0.0, (sum, item) => sum + (item['list_price'] * item['quantity']));
@@ -400,7 +419,7 @@ final odooOrder = {
 
   final items = (order['items'] as List<dynamic>?)?.map((item) => {
     'product_id': item['product_id'] as int?,
-    'product_name': item['product_name'] as String,
+    'product_name': item['product_name'] ,
     'quantity': item['quantity'] as int,
     'price_per_unit': (item['unit_price'] as num?)?.toDouble() ?? 0.0,
     'item_total': (item['item_total'] as num?)?.toDouble() ?? 0.0,
@@ -579,12 +598,10 @@ print(encoder.convert(orderData));
                                 padding: EdgeInsets.symmetric(vertical: 8.0),
                                 child: DottedLine(dashColor: Colors.black54),
                               ),
-                              Text("Served by ${(widget.posConfig['shop_owner_id'] is Map) 
-    ? widget.posConfig['shop_owner_id']['name'] 
-    : widget.posConfig['shop_owner_id'].toString()
-}",
-                                  style: const TextStyle(fontSize: 12)),
-                            ],
+                    Text(
+          "Served by $servedByName",
+          style: const TextStyle(fontSize: 12),
+        ),    ],
                           ),
                         ),
                         const SizedBox(height: 20),

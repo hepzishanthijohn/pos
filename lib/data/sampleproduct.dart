@@ -127,7 +127,7 @@ class _sampleproductpageState extends State<sampleproductpage> {
               final taxId = taxesId.first;
               final matchingTax = taxes.firstWhere(
                 (tax) => tax['id'] == taxId,
-                orElse: () => {},
+                orElse: () => {'id': 0, 'amount': 0, 'name': 'No Tax'},
               );
               gstRate = (matchingTax['amount'] ?? 0).toDouble();
             }

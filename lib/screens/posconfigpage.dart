@@ -22,6 +22,7 @@ import 'package:rcspos/screens/open_session_dialog.dart';
 import 'package:rcspos/screens/ordersHistory.dart';
 import 'package:rcspos/screens/orderslistpage.dart';
 import 'package:rcspos/screens/productstablepage.dart';
+import 'package:rcspos/services/posconfig_service.dart';
 import 'package:rcspos/utils/urls.dart';
 
 class POSConfigPage extends StatefulWidget {
@@ -47,6 +48,7 @@ class _POSConfigPageState extends State<POSConfigPage>
   late Animation<Offset> _slideAnimation;
   double _closingCash = 0.0;
   DateTime? _lastClosedAt;
+  final _posConfigService = POSConfigService();
 
 
   final String apiUrl =
@@ -82,7 +84,7 @@ class _POSConfigPageState extends State<POSConfigPage>
     loadSummaryCounts();
 
     // Start periodic sync (every 1 minute)
-    _syncTimer = Timer.periodic(const Duration(minutes: 1), (timer) async {
+    _syncTimer = Timer.periodic(const Duration(minutes: 10), (timer) async {
       try {
         debugPrint("🔄 Periodic sync triggered at ${DateTime.now()}");
         await fetchPOSConfigs();
@@ -114,94 +116,120 @@ class _POSConfigPageState extends State<POSConfigPage>
     });
   }
 
-  Future<void> fetchPOSConfigs() async {
+Future<void> fetchPOSConfigs() async {
+  setState(() {
+    _loading = true;
+    _errorMessage = null;
+  });
+
+  try {
+    final configs = await _posConfigService.fetchPOSConfigs();
     setState(() {
-      _loading = true;
-      _errorMessage = null;
+      _configs = configs;
     });
-    final box = await Hive.openBox('login');
-    final sqlite = posConfigSQLiteHelper.instance;
-    try {
-      final rawSession = box.get('session_id');
-      if (rawSession == null || (rawSession.toString()).trim().isEmpty) {
-        showError('Session ID not found. Please login again.');
-        return;
-      }
-      final sessionId = rawSession.toString().startsWith('session_id=')
-          ? rawSession.toString()
-          : 'session_id=$rawSession';
-      final response = await http.get(
-        Uri.parse(apiUrl),
-        headers: {
-          HttpHeaders.cookieHeader: sessionId,
-          HttpHeaders.contentTypeHeader: 'application/json',
-        },
-      );
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        final List configsRaw = data['result'] ?? [];
-        if (configsRaw.isEmpty) {
-          showError("No POS configurations found in the API response.");
-          setState(() => _configs = []);
-          return;
-        }
-        final List<Map<String, dynamic>> parsedConfigs =
-            configsRaw.map((e) => Map<String, dynamic>.from(e)).toList();
-        await sqlite.insertConfigs(parsedConfigs);
-        final updatedConfigs = await sqlite.getAllConfigs();
-        setState(() {
-          _configs = updatedConfigs;
-        });
 
-        if (_configs.isNotEmpty) {
-          await _fetchLatestClosingCash(_configs.first['id']);
-        }
-
-        // Start animation when data loads successfully
-        _animationController.forward();
-      } else {
-        final error = jsonDecode(response.body);
-        final msg = error['error']?['data']?['message'] ?? response.body;
-        showError("API Error: ${response.statusCode} - $msg");
-        final offlineData = await sqlite.getAllConfigs();
-        if (offlineData.isNotEmpty) {
-          setState(() => _configs = offlineData);
-          if (_configs.isNotEmpty) {
-            await _fetchLatestClosingCash(_configs.first['id']);
-          }
-          showCustomSnackBar(
-            context: context,
-            title: "Using Offline Data",
-            message: "Showing cached POS configurations.",
-            backgroundColor: Colors.orange,
-            icon: Icons.cloud_off,
-          );
-          _animationController.forward();
-        } else {
-          setState(() => _configs = []);
-          showError("No offline POS configs available.");
-        }
-      }
-    } catch (e, stackTrace) {
-      debugPrint("❌ Exception during fetch: $e\n$stackTrace");
-      final offlineData = await sqlite.getAllConfigs();
-      if (offlineData.isNotEmpty) {
-        setState(() => _configs = offlineData);
-        if (_configs.isNotEmpty) {
-          await _fetchLatestClosingCash(_configs.first['id']);
-        }
-     
-        _animationController.forward();
-      } else {
-        setState(() => _configs = []);
-        showError("No offline POS configs available.");
-      }
-      setState(() => _loading = false);
+    if (_configs.isNotEmpty) {
+      await _fetchLatestClosingCash(_configs.first['id']);
     }
+    _animationController.forward();
+  } catch (e) {
     setState(() {
-      _loading = false;
+      _errorMessage = e.toString();
+      _configs = [];
     });
+  } finally {
+    setState(() => _loading = false);
   }
+}
+
+  // Future<void> fetchPOSConfigs() async {
+  //   setState(() {
+  //     _loading = true;
+  //     _errorMessage = null;
+  //   });
+  //   final box = await Hive.openBox('login');
+  //   final sqlite = posConfigSQLiteHelper.instance;
+  //   try {
+  //     final rawSession = box.get('session_id');
+  //     if (rawSession == null || (rawSession.toString()).trim().isEmpty) {
+  //       showError('Session ID not found. Please login again.');
+  //       return;
+  //     }
+  //     final sessionId = rawSession.toString().startsWith('session_id=')
+  //         ? rawSession.toString()
+  //         : 'session_id=$rawSession';
+  //     final response = await http.get(
+  //       Uri.parse(apiUrl),
+  //       headers: {
+  //         HttpHeaders.cookieHeader: sessionId,
+  //         HttpHeaders.contentTypeHeader: 'application/json',
+  //       },
+  //     );
+  //     if (response.statusCode == 200) {
+  //       final data = jsonDecode(response.body);
+  //       final List configsRaw = data['result'] ?? [];
+  //       if (configsRaw.isEmpty) {
+  //         showError("No POS configurations found in the API response.");
+  //         setState(() => _configs = []);
+  //         return;
+  //       }
+  //       final List<Map<String, dynamic>> parsedConfigs =
+  //           configsRaw.map((e) => Map<String, dynamic>.from(e)).toList();
+  //       await sqlite.insertConfigs(parsedConfigs);
+  //       final updatedConfigs = await sqlite.getAllConfigs();
+  //       setState(() {
+  //         _configs = updatedConfigs;
+  //       });
+
+  //       if (_configs.isNotEmpty) {
+  //         await _fetchLatestClosingCash(_configs.first['id']);
+  //       }
+
+  //       // Start animation when data loads successfully
+  //       _animationController.forward();
+  //     } else {
+  //       final error = jsonDecode(response.body);
+  //       final msg = error['error']?['data']?['message'] ?? response.body;
+  //       showError("API Error: ${response.statusCode} - $msg");
+  //       final offlineData = await sqlite.getAllConfigs();
+  //       if (offlineData.isNotEmpty) {
+  //         setState(() => _configs = offlineData);
+  //         if (_configs.isNotEmpty) {
+  //           await _fetchLatestClosingCash(_configs.first['id']);
+  //         }
+  //         showCustomSnackBar(
+  //           context: context,
+  //           title: "Using Offline Data",
+  //           message: "Showing cached POS configurations.",
+  //           backgroundColor: Colors.orange,
+  //           icon: Icons.cloud_off,
+  //         );
+  //         _animationController.forward();
+  //       } else {
+  //         setState(() => _configs = []);
+  //         showError("No offline POS configs available.");
+  //       }
+  //     }
+  //   } catch (e, stackTrace) {
+  //     debugPrint("❌ Exception during fetch: $e\n$stackTrace");
+  //     final offlineData = await sqlite.getAllConfigs();
+  //     if (offlineData.isNotEmpty) {
+  //       setState(() => _configs = offlineData);
+  //       if (_configs.isNotEmpty) {
+  //         await _fetchLatestClosingCash(_configs.first['id']);
+  //       }
+     
+  //       _animationController.forward();
+  //     } else {
+  //       setState(() => _configs = []);
+  //       showError("No offline POS configs available.");
+  //     }
+  //     setState(() => _loading = false);
+  //   }
+  //   setState(() {
+  //     _loading = false;
+  //   });
+  // }
 
 
 Future<void> _fetchLatestClosingCash(int posId) async {

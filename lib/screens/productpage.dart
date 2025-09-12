@@ -2,14 +2,11 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:async';
-import 'package:shimmer/shimmer.dart';
+import 'package:rcspos/services/product_service.dart';
 import 'package:getwidget/getwidget.dart';
 import 'package:flutter/material.dart';
-import 'package:hive/hive.dart';
-import 'package:http/http.dart' as http;
-import 'package:rcspos/localdb/localshopsqlitehelper.dart';
 import 'package:rcspos/localdb/product_sqlite_helper.dart';
-import 'package:rcspos/utils/urls.dart';
+
 
 class ProductPage extends StatefulWidget {
     final Function(Map<String, dynamic>)? onAddToCart; // Made optional
@@ -19,6 +16,7 @@ class ProductPage extends StatefulWidget {
   final String? searchQuery;
   final bool? showOnlyInStock;
 final ValueChanged<int>? onTotalProductsChanged;
+  final VoidCallback? onProductsFetched;
   const ProductPage({
     super.key,
     this.onAddToCart,
@@ -28,6 +26,7 @@ final ValueChanged<int>? onTotalProductsChanged;
     this.categoryName,
     this.searchQuery,
     this.showOnlyInStock, // ✅ now nullable
+    this.onProductsFetched,
   });
 
   @override
@@ -35,27 +34,33 @@ final ValueChanged<int>? onTotalProductsChanged;
 }
 
 class ProductPageState extends State<ProductPage> {
+   final ProductService _productService = ProductService();
   List<Map<String, dynamic>> products = [];
   List<Map<String, dynamic>> taxes = [];
     String _filterMode = 'in_stock'; // 'all', 'in_stock', 'out_of_stock'
   String _filterLabel = 'In Stock';
   bool _loading = true;
+  bool _syncing = false; // Add this for sync loading state
   Map<int, int> cartQuantities = {};
-  Map<int, int> originalQuantities = {}; // Store original qty_available
+Map<int, double> originalQuantities = {};
+// Store original qty_available
   bool _toggleValue = false; // true = In Stock only, false = All
   String _searchQuery = '';
+  late Set<int> localAddedProductIds;
 @override
 void initState() {
   super.initState();
    _searchQuery = widget.searchQuery?.toLowerCase() ?? '';
-   
+   localAddedProductIds = widget.addedProductIds ?? {};
+  //  _syncProducts();
   fetchProducts();       // Show only from local DB
   startSyncTimer();  
+  
       // Start periodic sync
 }
 @override
-@override
-void didUpdateWidget(ProductPage oldWidget) {
+
+  void didUpdateWidget(ProductPage oldWidget) {
   super.didUpdateWidget(oldWidget);
 
   // If category, stock filter, or search query changes, refetch
@@ -64,16 +69,42 @@ void didUpdateWidget(ProductPage oldWidget) {
       oldWidget.showOnlyInStock != widget.showOnlyInStock) {
     fetchProducts(); // <-- this is your product loading function
   }
+
+  if (oldWidget.addedProductIds != widget.addedProductIds) {
+    localAddedProductIds = widget.addedProductIds ?? {};
+  }
 }
+
+// ProductPage.dart
+  void updateQuantities(List<Map<String, dynamic>> cart) {
+    setState(() {
+      for (final product in products) {
+        final productId = product['id'];
+        final original = originalQuantities[productId] ?? product['qty_available'] ?? 0;
+
+        // Find if this product is in the cart
+  final cartItem = cart.firstWhere(
+  (item) => item['id'] == productId,
+  orElse: () => <String, int>{'quantity': 0}, // Explicit int map
+);
+
+
+        final cartQty = cartItem['quantity'] ?? 0;
+
+        // 🔑 Recalculate available stock
+        product['qty_available'] = (original - cartQty).clamp(0, original).toInt();
+      }
+    });
+  }
 
 
 void startSyncTimer() {
   // Immediate sync at startup
-  syncWithServer();
+  // _syncProducts();
 
   // ✅ Periodic sync every 30 minutes
-  Timer.periodic(const Duration(minutes: 1), (timer) {
-    syncWithServer();
+  Timer.periodic(const Duration(minutes: 10), (timer) {
+    _syncProducts();
   });
 }
 
@@ -91,7 +122,6 @@ Future<void> fetchProducts() async {
   setState(() => _loading = true);
 
   final productHelper = ProductSQLiteHelper();
-  final localPriceDbHelper = LocalShopPriceSQLiteHelper();
 
   try {
     // ✅ Load from local DB, filter by category if specified
@@ -102,79 +132,60 @@ Future<void> fetchProducts() async {
       localProducts = await productHelper.fetchProducts();
     }
 
-    // Merge local price overrides
-    final localPriceOverrides = await localPriceDbHelper.fetchAllLocalPrices();
-    final Map<int, double> localPriceMap = {
-      for (var override in localPriceOverrides)
-        override['product_id']: override['local_shop_price'],
-    };
+    // ✅ Directly process and assign to products (no mergedProducts)
+    products = localProducts.map((product) {
+      final shopPrice = (product['shop_price'] ?? 0).toDouble();
+      final listPrice = (product['list_price'] ?? 0).toDouble();
+      final displayPrice = shopPrice > 0 ? shopPrice : listPrice;
 
-    final mergedProducts = localProducts.map((product) {
-      final int productId = product['id'];
-      final displayPrice = localPriceMap.containsKey(productId)
-          ? localPriceMap[productId]!
-          : (product['list_price'] as num).toDouble();
-      return {...product, 'display_price': displayPrice};
+      return {
+        ...product,
+        'display_price': displayPrice,
+        'display_name': product['name'] ?? 'Unnamed',
+      };
     }).toList();
 
     // Store original quantities
     originalQuantities.clear();
-    for (var product in mergedProducts) {
-      int id = product['id'];
-      int qty = product['qty_available']?.toInt() ?? 0;
-      originalQuantities[id] = qty;
-    }
+   for (var product in products) {
+  int id = product['id'];
+  double qty = (product['qty_available'] ?? 0).toDouble(); // not toInt
+  originalQuantities[id] = qty;
+}
 
-    setState(() {
-      products = mergedProducts;
-      _loading = false;
-    });
 
+    setState(() => _loading = false);
     widget.onTotalProductsChanged?.call(products.length);
+    widget.onProductsFetched?.call();
   } catch (e) {
     debugPrint('❌ Local fetch failed: $e');
     setState(() => _loading = false);
     showError('Could not load products from local DB.');
   } finally {
     productHelper.close();
-    localPriceDbHelper.close();
   }
 }
 
 
-Future<void> syncWithServer() async {
-  final box = await Hive.openBox('login');
-  final sessionId = box.get('session_id') ?? '';
-  if (sessionId.isEmpty) return;
+  Future<void> _syncProducts() async {
+    setState(() => _loading = true);
+    await _productService.syncProductsFromServer();
 
-  final url = '${baseurl}api/product.product?query={id,display_name,taxes_id{id,name},default_code,pos_categ_ids{id,name},list_price,qty_available}';
+    // Refresh local DB products
+    products = await _productService.fetchLocalProducts(categoryId: widget.categoryId);
 
-  try {
-    final response = await http.get(
-      Uri.parse(url),
-      headers: {
-        HttpHeaders.cookieHeader:
-            sessionId.startsWith('session_id=') ? sessionId : 'session_id=$sessionId',
-        HttpHeaders.contentTypeHeader: 'application/json',
-      },
-    );
+    // Update original quantities
+    for (var product in products) {
+      int id = product['id'];
+     double qty = (product['qty_available'] ?? 0).toDouble();
+originalQuantities[id] = qty;
 
-if (response.statusCode == 200) {
-  final List data = jsonDecode(response.body)['result'];
-  print("products fetched from server: ${data.length} items");
-  final productDb = ProductSQLiteHelper();
-  await productDb.fullSyncProductsFromServer(List<Map<String, dynamic>>.from(data));
-
-  // Refresh UI from local DB immediately
-  await fetchProducts();
-}
- else {
-      throw Exception("Server returned ${response.statusCode}");
     }
-  } catch (e) {
-    print("❌ Sync failed: $e");
+
+    setState(() => _loading = false);
+    widget.onTotalProductsChanged?.call(products.length);
+    widget.onProductsFetched?.call();
   }
-}
 
 
 
@@ -215,7 +226,7 @@ if (_filterMode == 'in_stock') {
 // If _filterMode is 'all', actualShowOnlyInStock remains null.
 
 final List<Map<String, dynamic>> filteredProducts = products.where((product) {
-  final name = product['display_name']?.toLowerCase() ?? '';
+  final name = product['name']?.toLowerCase() ?? '';
   final code = product['default_code'] is String
       ? product['default_code']!.toLowerCase()
       : product['default_code'] is bool
@@ -223,15 +234,16 @@ final List<Map<String, dynamic>> filteredProducts = products.where((product) {
           : '';
   final matchesSearch = name.contains(_searchQuery) || code.contains(_searchQuery);
 
-  final stock = product['qty_available']?.toInt() ?? 0;
+final stock = (product['qty_available'] ?? 0).toDouble();
 
-  if (actualShowOnlyInStock == true) {
+if (actualShowOnlyInStock == true) {
     return matchesSearch && stock > 0;
-  } else if (actualShowOnlyInStock == false) {
+} else if (actualShowOnlyInStock == false) {
     return matchesSearch && stock <= 0;
-  } else {
-    return matchesSearch; // null = show all
-  }
+} else {
+    return matchesSearch;
+}
+
 }).toList();
 
 final int totalCount = filteredProducts.length; // ✅ total count based on filter
@@ -240,9 +252,9 @@ final int totalCount = filteredProducts.length; // ✅ total count based on filt
  return LayoutBuilder(
  
       builder: (context, constraints) {
-        return Container(
-          color: const Color.fromARGB(255, 255, 255, 255),
-         child:Column(
+        return Scaffold( // Wrap with Scaffold to support FloatingActionButton
+          backgroundColor: const Color.fromARGB(255, 255, 255, 255),
+          body: Column(
                     crossAxisAlignment: CrossAxisAlignment.end,
           children: [
 Padding(
@@ -417,7 +429,7 @@ gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
               : 4,
   crossAxisSpacing: 0,
   mainAxisSpacing: 0,
-  mainAxisExtent: 150, // 👈 fixed height in pixels
+  mainAxisExtent: 170, // 👈 fixed height in pixels
 ),
         itemBuilder: (context, index) {
             final product = filteredProducts[index];
@@ -428,28 +440,54 @@ gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
             if (taxesId is List && taxesId.isNotEmpty) {
               final taxId = taxesId.first;
               final matchingTax = taxes.firstWhere(
-                (tax) => tax['id'] == taxId,
-                orElse: () => {},
-              );
-              gstRate = (matchingTax['amount'] ?? 0).toDouble();
+  (tax) => tax['id'] == taxId,
+  orElse: () => {'id': 0, 'amount': 0, 'name': 'No Tax'}, // default values
+);
+
+            gstRate = (matchingTax['amount'] ?? 0).toDouble();
+
             }
 
             final gstAmount = price * (gstRate / 100);
 
-            final stock = product['qty_available']?.toInt() ?? 0;
-            final productId = product['id'];
-          final alreadyInCart = (widget.addedProductIds ?? {}).contains(productId);
-         String category = 'No Category';
+final stock = (product['qty_available'] ?? 0).toDouble();
 
-final categ = product['categ_id'];
-if (categ is Map && categ.containsKey('name')) {
-  final name = categ['name'];
-  if (name is String && name.isNotEmpty) {
-    category = name;
+// Utility function as before
+String formatQty(num value) {
+  final d = value.toDouble();
+  if (d % 1 == 0) {
+    // whole number -> "60"
+    return d.toInt().toString();
   }
+  // 1 decimal precision if that's enough (e.g., 60.5)
+  if ((d * 10) % 1 == 0) return d.toStringAsFixed(1);
+  return d.toStringAsFixed(2);
 }
 
+final stockDisplay = formatQty(stock);
 
+            final productId = product['id'];
+            final productCode = product['default_code'] ?? '';
+
+          final alreadyInCart = localAddedProductIds.contains(productId);
+         String category = 'No Category';
+
+Map<String, dynamic> categMap;
+if (product['pos_categ_ids'] is List && product['pos_categ_ids'].isNotEmpty) {
+  categMap = product['pos_categ_ids'][0] as Map<String, dynamic>;
+} else if (product['pos_categ_ids'] is Map) {
+  categMap = product['pos_categ_ids'] as Map<String, dynamic>;
+} else {
+  categMap = {'id': null, 'name': null};
+}
+if (categMap['name'] != null && categMap['name'] is String && (categMap['name'] as String).isNotEmpty) {
+  category = categMap['name'] as String;
+}
+final shopPrice = (product['shop_price'] as num?)?.toDouble() ?? 0.0;
+final listPrice = (product['list_price'] as num?)?.toDouble() ?? 0.0;
+final displayPrice = shopPrice > 0 ? shopPrice : listPrice;
+
+//  final stock = (product['qty_available'] ?? 0).toDouble();
 
 final taxListRaw = (product['taxes_id'] is List)
     ? (product['taxes_id'] as List)
@@ -473,36 +511,34 @@ final taxList = taxListRaw.isNotEmpty ? taxListRaw : 'No Tax';
             }
 
             return InkWell( // Wrap the Card with InkWell
-         onTap: stock > 0 && !alreadyInCart
-  ? () {
-      print('Selected product:');
-      print(product);
+  
 
-      // Add to cart
+onTap: product['qty_available'] > 0
+  ? () {
+      // Update Cart
+      setState(() {
+        // Actual stock is recalculated each time
+        cartQuantities[productId] = (cartQuantities[productId] ?? 0) + 1;
+        localAddedProductIds.add(productId);
+
+        // Always recalculate after cart change
+        final cart = cartQuantities.entries.map((e) => <String, int>{
+          'id': e.key,
+          'quantity': e.value,
+        }).toList();
+        updateQuantities(cart);
+      });
+
       widget.onAddToCart?.call({
         ...product,
         'list_price': price,
-        'quantity': 1
+        'quantity': cartQuantities[productId],
       });
+    }
+  : null,
 
-      // Reduce stock immediately in UI
-      setState(() {
-        cartQuantities[productId] = 1;
-        widget.addedProductIds?.add(productId);
 
-        // Reduce the stock locally in your UI
-        product['qty_available'] = (product['qty_available'] ?? 1) - 1;
-      });
-  }
-  : alreadyInCart
-      ? () {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('${product['display_name']} is already in cart. Use quantity controls to adjust.'),
-            ),
-          );
-      }
-      : null,
+ // alreadyInCart is not needed!
 
                  child: Container(
   decoration: BoxDecoration(
@@ -535,15 +571,15 @@ final taxList = taxListRaw.isNotEmpty ? taxListRaw : 'No Tax';
             // Full width image with fixed height and rounded corners
     Container(
   width: double.infinity,
-  height: 70,
+  height: 60,
   decoration: BoxDecoration(
     borderRadius: BorderRadius.circular(5),
     color: const Color.fromARGB(255, 255, 255, 255),
   ),
   child: Padding(
-    padding: const EdgeInsets.only(top: 25), // 👈 Add space above text
+    padding: const EdgeInsets.only(top: 18), // 👈 Add space above text
     child: Text(
-      product['display_name'] ?? 'Unnamed',
+      product['name'] ?? 'Unnamed',
       style: const TextStyle(
         fontWeight: FontWeight.w600,
         color: Color.fromARGB(255, 24, 1, 107),
@@ -556,61 +592,73 @@ final taxList = taxListRaw.isNotEmpty ? taxListRaw : 'No Tax';
   ),
 ),
      // Stock status overlay positioned at top-right
-            Positioned(
-              top: 0,
-              right: 0,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                decoration: BoxDecoration(
-                  color: stock > 0 ? const Color.fromARGB(255, 1, 129, 5).withOpacity(0.8) : Colors.red.withOpacity(0.8),
-                  borderRadius: BorderRadius.circular(8),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withOpacity(0.25),
-                      blurRadius: 4,
-                      offset: const Offset(0, 2),
-                    ),
-                  ],
-                ),
-                child: Text(
-                  stock > 0 ? '$stock' : 'Out of Stock',
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.w500,
-                    fontSize: 11.5,
-                    fontFamily: 'Arial',
-                    shadows: [
-                      Shadow(
-                        blurRadius: 3,
-                        color: Colors.black45,
-                        offset: Offset(0, 1),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
+     Positioned(
+  top: 0,
+  right: 0,
+  child: Container(
+    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+    decoration: BoxDecoration(
+      color: stock > 0 
+        ? const Color.fromARGB(255, 1, 129, 5).withOpacity(0.8)
+        : Colors.red.withOpacity(0.8),
+      borderRadius: BorderRadius.circular(8),
+      boxShadow: [
+        BoxShadow(
+          color: Colors.black.withOpacity(0.25),
+          blurRadius: 4,
+          offset: const Offset(0, 2),
+        ),
+      ],
+    ),
+    child: Text(
+      stock > 0 ? stockDisplay : 'Out of Stock', // <-- Always show decimal if present
+      style: const TextStyle(
+        color: Colors.white,
+        fontWeight: FontWeight.w500,
+        fontSize: 11.5,
+        fontFamily: 'Arial',
+        shadows: [
+          Shadow(
+            blurRadius: 3,
+            color: Colors.black45,
+            offset: Offset(0, 1),
+          ),
+        ],
+      ),
+    ),
+  ),
+),
 if (alreadyInCart)
               Positioned(
                 top: 0,
                 left: 0,
                 child: GestureDetector(
              onTap: () {
+  if (productId == null || productId is! int) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Invalid product ID')),
+    );
+    return;
+  }
   setState(() {
-    widget.addedProductIds?.remove(productId);
+    localAddedProductIds.remove(productId);
 
     // Restore the stock quantity in the UI
     final originalQty = originalQuantities[productId] ?? 0;
     product['qty_available'] = originalQty;
 
-    cartQuantities.remove(productId);
-    widget.onAddToCart?.call({...product, 'remove': true});
-  });
-
+    if ((cartQuantities[productId] ?? 0) < product['qty_available']) {
+  // Allow add/increment
+  cartQuantities[productId] = (cartQuantities[productId] ?? 0) + 1;
+} else {
+  // Show message: Cannot exceed available stock
   ScaffoldMessenger.of(context).showSnackBar(
-    SnackBar(content: Text('${product['display_name']} removed from cart')),
+    SnackBar(content: Text('Cannot add more than available stock!')),
   );
-},
+}
+  });
+             },
+
    child: Container(
                    
                     padding: const EdgeInsets.all(2),
@@ -633,15 +681,25 @@ if (alreadyInCart)
           ],
         ),
      const SizedBox(height: 0),
-
 Text(
-  '₹${price.toStringAsFixed(2)}$unit',
+  productCode,
   style: TextStyle(
     fontSize: 13,
     fontWeight: FontWeight.w500,
     fontFamily: 'Arial',
-    color: const Color.fromARGB(255, 248, 133, 2)
+    color: const Color.fromARGB(255, 2, 88, 248)
   ),
+),
+Text(
+  '₹${displayPrice.toStringAsFixed(2)}',
+  style: const TextStyle(
+    fontSize: 13,
+    fontWeight: FontWeight.w500,
+    fontFamily: 'Arial',
+    color: Color.fromARGB(255, 248, 133, 2),
+  ),
+
+
 ),
         const SizedBox(height: 0.5),
         Text(
@@ -668,21 +726,45 @@ Text(
       ],
     ),
   ),
-)                    );
-  
-
-
-            
-          },
+)                  
+  ); 
+          },  
         ),
-
         ),
- 
           ],
-
-         )
-          
-          
+         ),
+          // Floating Action Button for sync
+          floatingActionButton: FloatingActionButton(
+            mini: true, // Make the button smaller
+            onPressed: () async {
+            await fetchProducts();
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('Products refreshed successfully!'),
+                backgroundColor: Colors.green,
+              ),
+            );
+          },
+            backgroundColor: _syncing
+              ? Colors.grey.shade400
+              : const Color.fromARGB(255, 33, 150, 243),
+            child: _syncing
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(
+                    color: Colors.white,
+                    strokeWidth: 2,
+                  ),
+                )
+              : const Icon(
+                  Icons.sync,
+                  color: Colors.white,
+                  size: 18,
+                ),
+            tooltip: _syncing ? 'Syncing...' : 'Sync Products',
+          ),
+          floatingActionButtonLocation: FloatingActionButtonLocation.endFloat,
         );
         
      },
@@ -690,4 +772,4 @@ Text(
   
 
   }
-} 
+}

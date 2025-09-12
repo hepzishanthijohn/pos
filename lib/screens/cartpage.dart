@@ -124,56 +124,55 @@ class _CartPageState extends State<CartPage> {
     });
   }
 
-  void applyValueToItem() {
-    if (selectedIndex == null || editingField.isEmpty) return;
+void applyValueToItem() {
+  if (selectedIndex == null || editingField.isEmpty) return;
 
-    final item = widget.cart[selectedIndex!];
+  final item = widget.cart[selectedIndex!];
 
-    setState(() {
-      if (editingField == 'qty') {
-        final int? parsed = int.tryParse(inputBuffer);
-        final int stock = parseStock(item['qty_available']);
+  if (editingField == 'qty') {
+    final int? parsedQty = int.tryParse(inputBuffer);
+    final int stock = parseStock(item['qty_available']); // original stock
 
-        if (parsed != null) {
-          if (parsed > stock) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text('Quantity exceeds stock ($stock)!'),
-                backgroundColor: Colors.red,
-                duration: const Duration(seconds: 2),
-              ),
-            );
-            inputBuffer = stock.toString();
-            inputController.text = inputBuffer;
-            inputController.selection = TextSelection.fromPosition(
-              TextPosition(offset: inputBuffer.length),
-            );
-            item['quantity'] = stock;
-          } else {
-            item['quantity'] = parsed;
-          }
-        } else if (inputBuffer.isEmpty) {
-          item['quantity'] = 1;
-        }
-      } else if (editingField == 'price') {
-        final double? parsed = double.tryParse(inputBuffer);
-        item['list_price'] = parsed ?? 0.0;
+    if (parsedQty != null) {
+      // Ensure quantity doesn’t exceed stock
+      if (parsedQty > stock + (item['quantity'] ?? 0)) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Quantity exceeds available stock ($stock)!'),
+            backgroundColor: Colors.red,
+            duration: const Duration(seconds: 2),
+          ),
+        );
+        item['quantity'] = stock;
+        inputController.text = stock.toString();
+      } else {
+        // Update cart quantity
+        int oldQty = item['quantity'] ?? 0;
+        item['quantity'] = parsedQty;
+
+        // Reduce stock in product list
+        int stockChange = parsedQty - oldQty;
+        item['qty_available'] = stock - stockChange;
       }
-
-      // Recalculate GST
-      double gstRate = 0.0;
-      final dynamic taxesId = item['taxes_id'];
-      if (taxesId is List && taxesId.isNotEmpty) {
-        final dynamic firstTax = taxesId.first;
-        if (firstTax is Map && firstTax['amount'] != null) {
-          gstRate = (firstTax['amount']).toDouble();
-        }
-      }
-      final price = (item['list_price'] ?? 0.0).toDouble();
-      final gst = price * gstRate / 100;
-      item['gst'] = gst;
-    });
+    } else if (inputBuffer.isEmpty) {
+      item['quantity'] = 1;
+    }
   }
+
+  // Recalculate GST or other values if needed
+  final price = (item['list_price'] ?? 0.0).toDouble();
+  double gstRate = 0.0;
+  final taxes = item['taxes_id'];
+  if (taxes is List && taxes.isNotEmpty) {
+    final tax = taxes.first;
+    if (tax is Map && tax.containsKey('amount')) {
+      gstRate = (tax['amount']).toDouble();
+    }
+  }
+  item['gst'] = price * gstRate / 100;
+
+  widget.onCartChanged?.call(List<Map<String, dynamic>>.from(widget.cart));
+}
 
   void onCustomerPressed() async {
     final result = await Navigator.push(
@@ -497,7 +496,7 @@ double totalWithGst = widget.cart.fold(0.0, (sum, item) {
                       child: Row(
                         children: [
                           _buildTableCell(
-                            item['display_name'] ?? '',
+                            item['name'] ?? '',
                             flex: isTablet ? 4 : 3,
                             style: TextStyle(
                               fontSize: isTablet ? 16 : 14,
@@ -553,25 +552,38 @@ _buildTableCellWidget(
           ),
           borderRadius: BorderRadius.circular(4), // Slightly rounded corners for the rectangle
         ),
-        child: IconButton(
+        child: 
+        IconButton(
           icon: Icon(Icons.add, color: const Color.fromARGB(255, 16, 196, 16), size: isTablet ? 18 : 18),
           onPressed: () {
-            final int stock = parseStock(item['qty_available']);
-            if ((item['quantity'] ?? 1) < stock) {
-              setState(() {
-                item['quantity'] = (item['quantity'] ?? 1) + 1;
-                applyValueToItem();
-              });
-              widget.onCartChanged?.call(List<Map<String, dynamic>>.from(widget.cart));
-            } else {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text('Max available stock is $stock'),
-                  backgroundColor: const Color.fromARGB(255, 131, 130, 130),
-                  duration: const Duration(seconds: 2),
-                ),
-              );
-            }
+           final int stock = parseStock(item['qty_available']);
+if ((item['quantity'] ?? 1) <= stock) {
+  setState(() {
+    item['quantity'] = (item['quantity'] ?? 1) + 1;
+    applyValueToItem();
+    widget.onCartChanged?.call([...widget.cart]);
+  });
+} else {
+  ScaffoldMessenger.of(context).showSnackBar(
+    SnackBar(content: Text('Max available stock is $stock'), backgroundColor: const Color.fromARGB(255, 131, 130, 130), duration: const Duration(seconds: 2)),
+  );
+}
+
+            // if ((item['quantity'] ?? 1) < stock) {
+            //   setState(() {
+            //     item['quantity'] = (item['quantity'] ?? 1) + 1;
+            //     applyValueToItem();
+            //   });
+            //   widget.onCartChanged?.call(List<Map<String, dynamic>>.from(widget.cart));
+            // } else {
+            //   ScaffoldMessenger.of(context).showSnackBar(
+            //     SnackBar(
+            //       content: Text('Max available stock is $stock'),
+            //       backgroundColor: const Color.fromARGB(255, 131, 130, 130),
+            //       duration: const Duration(seconds: 2),
+            //     ),
+            //   );
+            // }
           },
           tooltip: 'Increase quantity',
           padding: EdgeInsets.zero,

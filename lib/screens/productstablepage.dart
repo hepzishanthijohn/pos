@@ -4,7 +4,10 @@ import 'dart:async';
 import 'package:http/http.dart' as http;
 import 'package:flutter/material.dart';
 import 'package:hive_flutter/adapters.dart';
+import 'package:rcspos/localdb/CategorySQLiteHelper.dart';
 import 'package:rcspos/localdb/product_sqlite_helper.dart';
+import 'package:rcspos/screens/localshopprice.dart';
+import 'package:rcspos/services/categoryservice.dart';
 import 'package:rcspos/utils/urls.dart'; // Ensure this path is correct
 
 class Productstablepage extends StatefulWidget {
@@ -31,11 +34,11 @@ class Productstablepage extends StatefulWidget {
 }
 
 class _ProductstablepageState extends State<Productstablepage> {
-  // Raw data from local DB
+  late final CategoryService _categoryService;
+  int? _selectedCategoryId;
+  List<Map<String, dynamic>> categories = [];
   List<Map<String, dynamic>> _allProducts = [];
-  // Products after applying search, category, and stock filters (before pagination)
   List<Map<String, dynamic>> _filteredAndSortedProducts = [];
-  // Products visible on the current page
   List<Map<String, dynamic>> _paginatedProducts = [];
 
   bool _loading = true;
@@ -53,18 +56,36 @@ class _ProductstablepageState extends State<Productstablepage> {
   int _rowsPerPage = 10;
   int _totalFilteredProductsCount = 0; // Total count after filtering, before pagination
 
-  @override
-  void initState() {
-    super.initState();
-  _currentSearchQuery = (widget.searchQuery ?? '').toLowerCase(); // Ensure lowercase
-    _searchController.text = widget.searchQuery ?? '';
-    _currentShowOnlyInStock = widget.showOnlyInStock; // Initialize from widget
+@override
+void initState() {
+  super.initState();
+  _selectedCategoryId = widget.categoryId;
+  _currentSearchQuery = (widget.searchQuery ?? '').toLowerCase();
+  _searchController.text = widget.searchQuery ?? '';
+  _currentShowOnlyInStock = widget.showOnlyInStock;
+  _updateFilterLabel(_currentShowOnlyInStock);
 
-    // Set initial filter label based on parent prop
-    _updateFilterLabel(_currentShowOnlyInStock);
-
-    _initializeData();
+  _initializeData();
+  _startPeriodicSync();
+  _loadLocalCategories();
+}
+void _startPeriodicSync() {
+  Timer.periodic(Duration(minutes: 10), (timer) {
+    _fetchAndUpdateCategories();
+  });
+  // Also trigger immediately:
+  _fetchAndUpdateCategories();
+}
+Future<void> _fetchAndUpdateCategories() async {
+  await CategoryService.syncCategories();
+  final updatedCats = await CategoryService.getLocalCategories();
+  if (mounted && updatedCats.isNotEmpty) {
+    setState(() {
+      categories = updatedCats;
+      _loading = false;
+    });
   }
+}
 
   @override
   void didUpdateWidget(covariant Productstablepage oldWidget) {
@@ -120,6 +141,21 @@ class _ProductstablepageState extends State<Productstablepage> {
     setState(() => _loading = false);
   }
 
+  Future<void> _loadLocalCategories() async {
+    final catHelper = CategorySQLiteHelper();
+    await catHelper.init();
+    final localCats = await catHelper.fetchCategories();
+    print("Loaded from local DB: $localCats");  // 👈 check this
+    setState(() {
+      categories = localCats;
+      _loading = false;
+    });
+    // Removed catHelper.close() to keep DB connection open
+    // catHelper.close();
+  }
+
+
+
   // Fetches ALL products from local DB, does NOT apply any filters
   Future<void> _fetchRawProductsFromLocalDb() async {
     try {
@@ -144,7 +180,7 @@ class _ProductstablepageState extends State<Productstablepage> {
     // 1. Apply Search Filter
     if (_currentSearchQuery.isNotEmpty) {
       tempFiltered = tempFiltered.where((product) {
-        final name = product['display_name']?.toString().toLowerCase() ?? '';
+        final name = product['name']?.toString().toLowerCase() ?? '';
         final code = product['default_code'] is String && product['default_code'] != 'false'
             ? product['default_code'].toString().toLowerCase()
             : '';
@@ -154,16 +190,20 @@ class _ProductstablepageState extends State<Productstablepage> {
     }
 
     // 2. Apply Category Filter (CORRECTED)
-    if (widget.categoryId != null && widget.categoryId != 0) { // Add check for 0 if it represents "All Categories"
-      tempFiltered = tempFiltered.where((product) {
-        // Access the 'categ_id' map and then its 'id'
-        final categoryMap = product['categ_id'];
-        if (categoryMap is Map<String, dynamic> && categoryMap.containsKey('id')) {
-          return categoryMap['id'] == widget.categoryId;
-        }
-        return false; // Product doesn't have a valid category ID
-      }).toList();
+    if (_selectedCategoryId != null && _selectedCategoryId != 0) {
+  tempFiltered = tempFiltered.where((product) {
+    Map<String, dynamic> categoryMap;
+    if (product['pos_categ_ids'] is List && product['pos_categ_ids'].isNotEmpty) {
+      categoryMap = product['pos_categ_ids'][0] as Map<String, dynamic>;
+    } else if (product['pos_categ_ids'] is Map) {
+      categoryMap = product['pos_categ_ids'] as Map<String, dynamic>;
+    } else {
+      return false;
     }
+    return categoryMap['id'] == _selectedCategoryId;
+  }).toList();
+}
+
 
     // 3. Apply Stock Filter
     if (_currentShowOnlyInStock != null) {
@@ -213,20 +253,32 @@ class _ProductstablepageState extends State<Productstablepage> {
       // Ensure these column indices match your DataTable columns and their intended sort fields
       switch (_sortColumnIndex) {
         case 1: // Product Name
-          aValue = (a['display_name'] as String? ?? '').toLowerCase();
-          bValue = (b['display_name'] as String? ?? '').toLowerCase();
+          aValue = (a['name'] as String? ?? '').toLowerCase();
+          bValue = (b['name'] as String? ?? '').toLowerCase();
           break;
         case 2: // Product Code
           aValue = (a['default_code'] is String && a['default_code'] != 'false' ? a['default_code'] as String : '').toLowerCase();
           bValue = (b['default_code'] is String && b['default_code'] != 'false' ? b['default_code'] as String : '').toLowerCase();
           break;
         case 3: // Category (CORRECTED ACCESS)
-          aValue = (a['categ_id'] is Map && a['categ_id']['name'] != null)
-              ? a['categ_id']['name'].toString().toLowerCase()
-              : '';
-          bValue = (b['categ_id'] is Map && b['categ_id']['name'] != null)
-              ? b['categ_id']['name'].toString().toLowerCase()
-              : '';
+          Map<String, dynamic> aCateg;
+          if (a['pos_categ_ids'] is List && a['pos_categ_ids'].isNotEmpty) {
+            aCateg = a['pos_categ_ids'][0] as Map<String, dynamic>;
+          } else if (a['pos_categ_ids'] is Map) {
+            aCateg = a['pos_categ_ids'] as Map<String, dynamic>;
+          } else {
+            aCateg = {'name': null};
+          }
+          aValue = (aCateg['name'] != null) ? aCateg['name'].toString().toLowerCase() : '';
+          Map<String, dynamic> bCateg;
+          if (b['pos_categ_ids'] is List && b['pos_categ_ids'].isNotEmpty) {
+            bCateg = b['pos_categ_ids'][0] as Map<String, dynamic>;
+          } else if (b['pos_categ_ids'] is Map) {
+            bCateg = b['pos_categ_ids'] as Map<String, dynamic>;
+          } else {
+            bCateg = {'name': null};
+          }
+          bValue = (bCateg['name'] != null) ? bCateg['name'].toString().toLowerCase() : '';
           break;
         case 4: // Price
           aValue = a['list_price']?.toDouble() ?? 0.0;
@@ -257,21 +309,12 @@ class _ProductstablepageState extends State<Productstablepage> {
         comparisonResult = 0; // Fallback for incomparable types, or handle as an error
       }
 
-      // Apply sorting direction
       return _sortAscending ? comparisonResult : -comparisonResult;
     });
   }
 
-  // void _showError(String message) {
-  //   if (mounted) {
-  //     setState(() => _loading = false);
-  //     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
-  //   }
-  // }
-
 void _showError(String message) {
-  if (!mounted) return; // ❗ Ensure widget is still in the tree
-
+  if (!mounted) return; 
   setState(() => _loading = false);
 
   // ✅ Still check before using context
@@ -280,10 +323,6 @@ void _showError(String message) {
   );
 }
 
-
-
-
-  // This `onSort` method now sorts `_filteredAndSortedProducts`
   void onSort(int columnIndex, bool ascending) {
     if (columnIndex == 0) return; // S.No is not directly sortable by content
 
@@ -316,7 +355,7 @@ void _showError(String message) {
       appBar: AppBar(
         backgroundColor: Colors.transparent,
         elevation: 0,
-        toolbarHeight: isCompact ? 100 : 120,
+       
         titleSpacing: 0,
         flexibleSpace: Container(
           decoration: const BoxDecoration(
@@ -344,7 +383,10 @@ void _showError(String message) {
                       fontWeight: FontWeight.bold,
                     ),
                   ),
-                  PopupMenuButton<bool?>(
+                  Row(
+                   
+                    children: [
+                          PopupMenuButton<bool?>(
                     onSelected: (value) {
                       setState(() {
                         _currentShowOnlyInStock = value;
@@ -381,82 +423,156 @@ void _showError(String message) {
                         ],
                       ),
                     ),
-                  )
-                ],
+                  ),
+                  const SizedBox(width: 10,),
+                 ElevatedButton(
+      onPressed: () {
+        Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (context) =>
+                              LocalShopPricePage(),
+                        ),
+                      );
+      },
+      style: ElevatedButton.styleFrom(
+        
+        backgroundColor: const Color.fromARGB(255, 219, 224, 224),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(20),
+        ),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      ),
+      child: const Text("Set Local Price",style: TextStyle(fontWeight: FontWeight.bold),),
+    ),
+
+                  ],),
+               ],
               ),
               SizedBox(height: isCompact ? 10 : 12),
-              Container(
-                height: isCompact ? 40 : 44,
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(28),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withOpacity(0.15),
-                      spreadRadius: 0,
-                      blurRadius: 8,
-                      offset: const Offset(0, 3),
-                    ),
-                  ],
-                ),
-                child: TextField(
-                  controller: _searchController,
-                  onChanged: (value) {
-                    _currentPage = 0; // Reset page on search change
-                    if (_debounce?.isActive ?? false) _debounce!.cancel();
-                    _debounce = Timer(const Duration(milliseconds: 500), () {
-                      final newQuery = value.toLowerCase();
-                      if (_currentSearchQuery != newQuery) {
-                        setState(() {
-                          _currentSearchQuery = newQuery;
-                        });
-                        _applyAllFiltersSortAndPaginate(); // Apply filters on debounced search
-                      }
-                    });
-                  },
-                  decoration: InputDecoration(
-                    hintText: 'Search products by name or code...',
-                    hintStyle:
-                        TextStyle(color: Colors.grey, fontFamily: 'Arial', fontSize: isCompact ? 14 : 15),
-                    border: InputBorder.none,
-                    prefixIcon: Icon(Icons.search, color: Colors.grey, size: isCompact ? 20 : 22),
-                    suffixIcon: _searchController.text.isNotEmpty
-                        ? IconButton(
-                            icon: Icon(Icons.clear, color: Colors.grey, size: isCompact ? 20 : 22),
-                            onPressed: () {
-                              _searchController.clear();
-                              setState(() {
-                                _currentSearchQuery = '';
-                                _currentPage = 0;
-                              });
-                              _applyAllFiltersSortAndPaginate(); // Apply filters when clearing search
-                            },
-                          )
-                        : null,
-                    contentPadding: EdgeInsets.symmetric(horizontal: 15, vertical: isCompact ? 10 : 12),
-                  ),
-                  style: TextStyle(fontSize: isCompact ? 15 : 16, fontFamily: 'Arial', color: Colors.black87),
-                  textInputAction: TextInputAction.search,
-                  onSubmitted: (value) {
-                    _debounce?.cancel(); // Cancel any pending debounce
-                    final newQuery = value.toLowerCase();
-                    if (_currentSearchQuery != newQuery) {
-                      setState(() {
-                        _currentSearchQuery = newQuery;
-                        _currentPage = 0;
-                      });
-                      _applyAllFiltersSortAndPaginate(); // Apply filters on submit
-                    }
-                  },
-                ),
-              ),
-            ],
+        ],
           ),
         ),
       ),
-      body: Column(
+      body:
+       Column(
         children: [
+          const SizedBox(height: 10,),
+       Row(
+  children: [
+    // 🔍 Search Bar
+    Expanded(
+      child: Container(
+        height: isCompact ? 40 : 44,
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(28),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withOpacity(0.45),
+              spreadRadius: 0,
+              blurRadius: 8,
+              offset: const Offset(0, 3),
+            ),
+          ],
+        ),
+        child: TextField(
+          controller: _searchController,
+          onChanged: (value) {
+            _currentPage = 0;
+            if (_debounce?.isActive ?? false) _debounce!.cancel();
+            _debounce = Timer(const Duration(milliseconds: 500), () {
+              final newQuery = value.toLowerCase();
+              if (_currentSearchQuery != newQuery) {
+                setState(() {
+                  _currentSearchQuery = newQuery;
+                });
+                _applyAllFiltersSortAndPaginate();
+              }
+            });
+          },
+          decoration: InputDecoration(
+            hintText: 'Search products by name or code...',
+            hintStyle: TextStyle(
+              color: Colors.grey,
+              fontFamily: 'Arial',
+              fontSize: isCompact ? 14 : 15,
+            ),
+            border: InputBorder.none,
+            prefixIcon: Icon(Icons.search, color: Colors.grey, size: isCompact ? 20 : 22),
+            contentPadding: EdgeInsets.symmetric(horizontal: 15, vertical: isCompact ? 10 : 12),
+          ),
+        ),
+      ),
+    ),
+
+    const SizedBox(width: 10),
+
+// 3️⃣ Update DropdownButton
+Container(
+  height: isCompact ? 40 : 44,
+  padding: const EdgeInsets.symmetric(horizontal: 12),
+  decoration: BoxDecoration(
+    color: Colors.white,
+    borderRadius: BorderRadius.circular(28),
+    boxShadow: [
+      BoxShadow(
+        color: Colors.black.withOpacity(0.25),
+        spreadRadius: 0,
+        blurRadius: 6,
+        offset: const Offset(0, 3),
+      ),
+    ],
+  ),
+  child: DropdownButtonHideUnderline(
+    child: DropdownButton<int?>(
+      value: _selectedCategoryId, // Use state variable
+      hint: Text(
+        "Category",
+        style: TextStyle(
+          fontSize: isCompact ? 14 : 15,
+          fontFamily: 'Arial',
+          color: Colors.grey[700],
+        ),
+      ),
+      icon: Icon(Icons.arrow_drop_down, color: Colors.grey[700]),
+      items: [
+        const DropdownMenuItem<int?>(
+          value: null,
+          child: Text("All Categories"),
+        ),
+        ...categories.map((cat) {
+          return DropdownMenuItem<int?>(
+            value: cat['id'] as int,
+            child: Row(
+              children: [
+                const Icon(Icons.category, size: 18, color: Colors.black54),
+                const SizedBox(width: 8),
+                Text(cat['name'] ?? 'Unnamed'),
+              ],
+            ),
+          );
+        }).toList(),
+      ],
+      onChanged: (value) {
+        setState(() {
+          _selectedCategoryId = value; // Save selected category
+          _currentPage = 0; // Reset pagination
+        });
+        _applyAllFiltersSortAndPaginate(); // Re-filter products
+        print("Category selected: $value");
+      },
+    ),
+  ),
+),
+    const SizedBox(width: 10),
+
+    // 💰 Set Local Price Button
+  ],
+),
+  const SizedBox(height: 10,),
           Expanded(
+            
             child: _loading // Assuming _loading is a state variable
                 ? const Center(
                     child: Column(
@@ -544,9 +660,15 @@ void _showError(String message) {
                                       // final inCart = widget.addedProductIds.contains(productId); // Not used here
 
                                       // Corrected Category access
-                                      final category = (product['categ_id'] is Map && product['categ_id']['name'] != null)
-                                          ? product['categ_id']['name'] as String
-                                          : 'No Category';
+                                      Map<String, dynamic> categMap;
+                                      if (product['pos_categ_ids'] is List && product['pos_categ_ids'].isNotEmpty) {
+                                        categMap = product['pos_categ_ids'][0] as Map<String, dynamic>;
+                                      } else if (product['pos_categ_ids'] is Map) {
+                                        categMap = product['pos_categ_ids'] as Map<String, dynamic>;
+                                      } else {
+                                        categMap = {'name': null};
+                                      }
+                                      final category = (categMap['name'] != null) ? categMap['name'] as String : 'No Category';
 
                                       // Corrected Tax access and handling
                                       final taxListRaw = (product['taxes_id'] is List)
@@ -570,7 +692,7 @@ void _showError(String message) {
                                       return DataRow(
                                         cells: [
                                           DataCell(Text(serialNumber.toString())),
-                                          DataCell(Text(product['display_name'] ?? 'Unnamed')),
+                                          DataCell(Text(product['name'] ?? 'Unnamed')),
                                           DataCell(Text(code)),
                                           DataCell(Text(category)),
                                           DataCell(Text('₹${price.toStringAsFixed(2)}$unit')),
@@ -617,7 +739,7 @@ DataCell(
                                                 showDialog(
                                                   context: context,
                                                   builder: (_) => AlertDialog(
-                                                    title: Text(product['display_name'] ?? 'No name'),
+                                                    title: Text(product['name'] ?? 'No name'),
                                                     content: Column(
                                                       mainAxisSize: MainAxisSize.min,
                                                       crossAxisAlignment: CrossAxisAlignment.start,

@@ -218,29 +218,29 @@ Future<void> _fetchAndUpdateCategories() async {
                   },
                 ),
 
- ...categories.map((cat) {
-                print("Rendering category: $cat");  // 👈 log each
-                return ListTile(
-                  leading: const Icon(Icons.category),
-                  title: Text(cat['display_name'] ?? 'Unnamed'),
-                     onTap: () {
-  print('Category tapped: id=${cat['id']}, name=${cat['name']}');
-  Navigator.pushReplacement(
-    context,
-    MaterialPageRoute(
-      builder: (_) => HomePage(
-        posId: widget.posId, 
-        sessionState: widget.sessionState,
-        categoryId: cat['id'],
-        categoryName: cat['name'], // Make sure HomePage accepts this
-        posConfig: widget.posConfig,
-      ),
-    ),
-  );
-},
+//  ...categories.map((cat) {
+//                 print("Rendering category: $cat");  // 👈 log each
+//                 return ListTile(
+//                   leading: const Icon(Icons.category),
+//                   title: Text(cat['display_name'] ?? 'Unnamed'),
+//                      onTap: () {
+//   print('Category tapped: id=${cat['id']}, name=${cat['name']}');
+//   Navigator.pushReplacement(
+//     context,
+//     MaterialPageRoute(
+//       builder: (_) => HomePage(
+//         posId: widget.posId, 
+//         sessionState: widget.sessionState,
+//         categoryId: cat['id'],
+//         categoryName: cat['name'], // Make sure HomePage accepts this
+//         posConfig: widget.posConfig,
+//       ),
+//     ),
+//   );
+// },
 
-                );
-              }).toList(),
+//                 );
+//               }).toList(),
   
 ListTile(
                 leading: const Icon(Icons.inventory_2), // Changed from Icons.grid_view

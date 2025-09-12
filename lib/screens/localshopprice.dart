@@ -4,13 +4,14 @@ import 'dart:async';
 import 'package:hive/hive.dart';
 import 'package:http/http.dart' as http;
 import 'package:flutter/material.dart';
-import 'package:rcspos/localdb/localshopsqlitehelper.dart';
+
 import 'package:rcspos/localdb/product_sqlite_helper.dart';
+import 'package:rcspos/services/posconfig_service.dart';
 
 import 'package:rcspos/utils/urls.dart';
 
 class LocalShopPricePage extends StatefulWidget {
-  final int posId;
+  final int? posId;
   final String? searchQuery;
   final bool? showOnlyInStock;
 
@@ -18,7 +19,7 @@ class LocalShopPricePage extends StatefulWidget {
     super.key,
  
 
-    required this.posId,
+    this.posId,
     this.searchQuery,
     this.showOnlyInStock,
   });
@@ -28,9 +29,11 @@ class LocalShopPricePage extends StatefulWidget {
 }
 
 class _LocalShopPricePageState extends State<LocalShopPricePage> {
+    final ProductSQLiteHelper _productDb = ProductSQLiteHelper();
   List<Map<String, dynamic>> _allProducts = [];
   List<Map<String, dynamic>> _filteredAndSortedProducts = [];
   List<Map<String, dynamic>> _paginatedProducts = [];
+   final POSConfigService _posConfigService = POSConfigService();
 
   bool _loading = true;
   int? _sortColumnIndex;
@@ -46,8 +49,6 @@ class _LocalShopPricePageState extends State<LocalShopPricePage> {
   int _rowsPerPage = 10;
   int _totalFilteredProductsCount = 0;
 
-  final LocalShopPriceSQLiteHelper _localDbHelper = LocalShopPriceSQLiteHelper();
-
   @override
   void initState() {
     super.initState();
@@ -56,6 +57,7 @@ class _LocalShopPricePageState extends State<LocalShopPricePage> {
     _currentShowOnlyInStock = widget.showOnlyInStock;
     _updateFilterLabel(_currentShowOnlyInStock);
     _initializeData();
+      _productDb.init();
     print('shop id: ${widget.posId}');
   }
 
@@ -79,249 +81,33 @@ class _LocalShopPricePageState extends State<LocalShopPricePage> {
 
 Future<void> _initializeData() async {
   setState(() => _loading = true);
-final dbHelper = LocalShopPriceSQLiteHelper();
-final unsyncedPrices = await dbHelper.fetchPendingSyncPrices();
 
-print("UNSYNCED LOCAL SHOP PRICES : $unsyncedPrices");
-
-  // Fetch all product records saved in the local_prices SQLite table
-  final localData = await _localDbHelper.fetchAllLocalPrices();
-
-  // ✅ CHECK if local data is empty. If so, fetch from server to initialize.
-  if (localData.isEmpty) {
-    debugPrint("Local price data is empty. Fetching from server to initialize.");
-    await _fetchAndLoadData();
-  } else {
-    debugPrint("Local price data found. Using local records.");
-    // Map SQLite columns to UI model keys expected by your DataTable
-    _allProducts = localData.map((row) {
-  return {
-    'id': row['product_id'],
-    'display_name': row['product_name'] ?? '',
-    'default_code': row['product_code'] ?? '',
-    'list_price': row['original_price'] ?? 0.0,
-    'local_shop_price': row['local_shop_price'] ?? 0.0,
-    'updated': row['updated'] ?? 0,
-
-    'synced': row['synced'] ?? false, // <-- default false if not present in DB
-  };
-}).toList();
-
-  }
+  // Fetch from server and set local_shop_price = list_price
+  await _fetchAndLoadData();
 
   _applyAllFiltersSortAndPaginate();
   setState(() => _loading = false);
 }
 Future<void> _fetchAndLoadData() async {
   setState(() => _loading = true);
-  
+
   final serverProducts = await _fetchProductsFromServer();
-  final localPrices = await _localDbHelper.fetchAllLocalPrices();
 
-  final localPricesMap = {
-    for (var price in localPrices) price['product_id']: price,
+  // Set local_shop_price = list_price for all products
+_allProducts = serverProducts.map((product) {
+  final listPrice = _toDouble(product['list_price']);
+  final shopPrice = _toDouble(product['shop_price']); // may be null or 0
+  return {
+    ...product,
+    'display_name': product['name'] ?? product['display_name'] ?? '',
+    'local_shop_price': shopPrice > 0 ? shopPrice : listPrice,
   };
+}).toList();
 
-  final localPriceDb = _localDbHelper;
-
-  // Insert/update each server product in local DB with initial local_shop_price
-  for (final product in serverProducts) {
-    final productId = product['id'];
-    final localPriceExists = localPricesMap.containsKey(productId);
-
-    await localPriceDb.setLocalShopPrice(
-      productId: productId,
-      productName: product['display_name'] ?? '',
-      productCode: product['default_code'] is String ? product['default_code'] : '',
-      originalPrice: _toDouble(product['list_price']),
-      newLocalShopPrice: localPriceExists
-          ? localPricesMap[productId]!['local_shop_price']
-          // ✅ CORRECTED: Use original_price as the default local_shop_price
-          : _toDouble(product['list_price']),
-    );
-  }
-
-
-
-
-
-
-  // Combine data for UI display with local_shop_price set
-  _allProducts = serverProducts.map((product) {
-    final productId = product['id'];
-    final localPriceData = localPricesMap[productId];
-
-    final displayLocalPrice = localPriceData != null
-        ? localPriceData['local_shop_price']
-        : _toDouble(product['list_price']); // ✅ Also set this fallback for display
-
-final updatedValue = localPriceData != null ? localPriceData['updated'] ?? 0 : 0;
-
-
-    return {
-      ...product,
-      'local_shop_price': displayLocalPrice,
-      'updated': updatedValue,
-    };
-  }).toList();
-
-  // _applyAllFiltersSortAndPaginate();
   setState(() => _loading = false);
 }
 
-Future<void> _syncPendingPrices() async {
-  final dbHelper = LocalShopPriceSQLiteHelper();
-  final pendingPrices = await dbHelper.fetchPendingSyncPrices();
 
-  if (pendingPrices.isEmpty) {
-    debugPrint("✅ No pending prices to sync.");
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text("All prices are already synced.")),
-    );
-    return;
-  }
-
-  // Build body for API request
-  final payload = {
-    "jsonrpc": "2.0",
-    "params": {
-      "prices": pendingPrices.map((row) {
-        return {
-          "product_id": row['product_id'].toString(),
-          "changed_price": row['local_shop_price'].toString()
-        };
-      }).toList(),
-    }
-  };
-
-  final url = Uri.parse("${baseurl}api/update_prices/${widget.posId}");
-
-  // Get session from Hive
-  final box = await Hive.openBox('login');
-  final rawSession = box.get('session_id');
-  if (rawSession == null || (rawSession as String).trim().isEmpty) {
-    debugPrint("❌ No valid session ID — cannot sync.");
-    return;
-  }
-  final sessionId = rawSession.startsWith('session_id=')
-      ? rawSession
-      : 'session_id=${rawSession.toString()}';
-
-  try {
-    final response = await http.post(
-      url,
-      headers: {
-        HttpHeaders.cookieHeader: sessionId,
-        HttpHeaders.contentTypeHeader: 'application/json',
-      },
-      body: jsonEncode(payload),
-    );
-
-    if (response.statusCode == 200) {
-      debugPrint("✅unsynced local shop Prices synced successfully.");
-      final db = await dbHelper.getDatabase();
-
-      for (final row in pendingPrices) {
-        db.execute(
-          'UPDATE local_prices SET pending_sync = 0, updated = 0 WHERE product_id = ?',
-          [row['product_id']],
-        );
-      }
-
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text("Prices synced successfully")),
-      );
-    } else {
-      debugPrint(
-          "❌ Sync failed. Status: ${response.statusCode} | Body: ${response.body}");
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text("Failed to sync: ${response.statusCode}")),
-      );
-    }
-  } catch (e) {
-    debugPrint("❌ Error syncing prices: $e");
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text("Error syncing prices: $e")),
-    );
-  }
-}
-
-
-
-Future<void> _updatePricesOnServer(
-    List<Map<String, dynamic>> updatedPrices) async {
-  if (updatedPrices.isEmpty) return;
-
-  final url = Uri.parse('$baseurl/api/update_prices/${widget.posId}');
-  final box = await Hive.openBox('login');
-  final rawSession = box.get('session_id');
-
-  if (rawSession == null || (rawSession as String).trim().isEmpty) {
-    debugPrint("No session ID available to update prices.");
-    return;
-  }
-
-  final sessionId = rawSession.startsWith('session_id=')
-      ? rawSession
-      : 'session_id=${rawSession.toString()}';
-
-  final Map<String, dynamic> payload = {
-    "jsonrpc": "2.0",
-    "params": {
-      "prices": updatedPrices.map((e) {
-        return {
-          "product_id": e['product_id'],
-          "changed_price": e['changed_price'],
-        };
-      }).toList(),
-    }
-  };
-
-  // Get our SQLite helper & database
-  
-final dbHelper = LocalShopPriceSQLiteHelper();
-final db = await dbHelper.getDatabase(); // ✅ safe public getter // sqlite3.Database instance
-
-  try {
-    final response = await http.post(
-      url,
-      headers: {
-        HttpHeaders.cookieHeader: sessionId,
-        HttpHeaders.contentTypeHeader: 'application/json',
-      },
-      body: jsonEncode(payload),
-    );
-
-    if (response.statusCode == 200) {
-      debugPrint('✅ Prices updated on server successfully.');
-
-      for (var price in updatedPrices) {
-        db.execute(
-          'UPDATE local_prices SET pending_sync = ?, updated = ? WHERE product_id = ?',
-          [0, 0, price['product_id']],
-        );
-      }
-    } else {
-      debugPrint('❌ Failed to update prices. Status: ${response.statusCode}');
-
-      for (var price in updatedPrices) {
-        db.execute(
-          'UPDATE local_prices SET pending_sync = ?, updated = ? WHERE product_id = ?',
-          [1, 1, price['product_id']],
-        );
-      }
-    }
-  } catch (e) {
-    debugPrint('❌ Error updating prices on server: $e');
-
-    for (var price in updatedPrices) {
-      db.execute(
-        'UPDATE local_prices SET pending_sync = ?, updated = ? WHERE product_id = ?',
-        [1, 0, price['product_id']],
-      );
-    }
-  }
-}
 
 Future<List<Map<String, dynamic>>> _fetchProductsFromServer() async {
   try {
@@ -346,6 +132,119 @@ Future<List<Map<String, dynamic>>> _fetchProductsFromServer() async {
   return double.tryParse(value.toString()) ?? 0.0;
 }
 
+Future<bool> _updatePriceOnServer(int productId, double newPrice) async {
+  try {
+    final box = await Hive.openBox('login');
+    final sessionId = box.get('session_id') ?? '';
+    if (sessionId.isEmpty) {
+      _showError('Session ID not found. Please login again.');
+      return false;
+    }
+
+    final shopId = await _posConfigService.getShopId();
+    if (shopId == null) {
+      _showError('Shop ID not found.');
+      return false;
+    }
+
+    final url = '$baseurl/api/update_prices/$shopId/'; // ✅ Make sure URL ends with /
+
+    final payload = {
+      "jsonrpc": "2.0",
+      "params": {
+        "prices": [
+          {"product_id": productId, "changed_price": newPrice}
+        ]
+      }
+    };
+
+    final response = await http.post(
+      Uri.parse(url),
+      headers: {
+        HttpHeaders.cookieHeader:
+            sessionId.startsWith('session_id=') ? sessionId : 'session_id=$sessionId',
+        HttpHeaders.contentTypeHeader: 'application/json',
+      },
+      body: jsonEncode(payload),
+    );
+
+    if (response.statusCode == 200) {
+      final res = jsonDecode(response.body);
+      // Optional: check server response for success
+      return true;
+    } else {
+      print('Failed to update price: ${response.body}');
+      return false;
+    }
+  } catch (e) {
+    _showError('Error updating price on server: $e');
+    return false;
+  }
+}
+
+
+Future<void> _syncLocalPricesToServer() async {
+  final unsyncedPrices = await ProductSQLiteHelper().getUnsyncedShopPrices();
+  if (unsyncedPrices.isEmpty) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('No local changes to sync.')),
+    );
+    return;
+  }
+
+  final box = await Hive.openBox('login');
+  final sessionId = box.get('session_id') ?? '';
+  if (sessionId.isEmpty) {
+    _showError('Session ID not found. Please login.');
+    return;
+  }
+
+  final shopId = await _posConfigService.getShopId();
+  if (shopId == null) {
+    _showError('Shop ID not found.');
+    return;
+  }
+
+  final url = '$baseurl/api/update_prices/$shopId/';
+
+  final payload = {
+    "jsonrpc": "2.0",
+    "params": {
+      "prices": unsyncedPrices
+          .map((p) => {"product_id": p['id'], "changed_price": p['local_shop_price']})
+          .toList()
+    }
+  };
+
+  try {
+    final response = await http.post(
+      Uri.parse(url),
+      headers: {
+        HttpHeaders.cookieHeader:
+            sessionId.startsWith('session_id=') ? sessionId : 'session_id=$sessionId',
+        HttpHeaders.contentTypeHeader: 'application/json',
+      },
+      body: jsonEncode(payload),
+    );
+
+    if (response.statusCode == 200) {
+      // Mark all synced
+      for (var p in unsyncedPrices) {
+        await ProductSQLiteHelper().markShopPriceAsSynced(p['id']);
+      }
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Local prices synced successfully!')),
+      );
+      _applyAllFiltersSortAndPaginate(); // Refresh UI
+    } else {
+      debugPrint('Failed to sync prices: ${response.body}');
+      _showError('Failed to sync prices with server.');
+    }
+  } catch (e) {
+    _showError('Error syncing prices: $e');
+  }
+}
 
   // Central method to apply all filters, then sort, then paginate
   void _applyAllFiltersSortAndPaginate() {
@@ -517,7 +416,7 @@ void _showError(String message) {
       appBar: AppBar(
         backgroundColor: Colors.transparent,
         elevation: 0,
-        toolbarHeight: isCompact ? 100 : 120,
+        // toolbarHeight: isCompact ? 100 : 120,
         titleSpacing: 0,
         flexibleSpace: Container(
           decoration: const BoxDecoration(
@@ -545,55 +444,44 @@ void _showError(String message) {
                       fontWeight: FontWeight.bold,
                     ),
                   ),
-                  PopupMenuButton<bool?>(
-                    onSelected: (value) {
-                      setState(() {
-                        _currentShowOnlyInStock = value;
-                        _updateFilterLabel(value); // Update the label here
-                        _currentPage = 0; // Reset page on filter change
-                      });
-                      _applyAllFiltersSortAndPaginate(); // Re-apply all filters
-                    },
-                    itemBuilder: (context) => const [
-                      PopupMenuItem<bool?>(value: null, child: Text('All Products')),
-                      PopupMenuItem<bool?>(value: true, child: Text('In Stock Only')),
-                      PopupMenuItem<bool?>(value: false, child: Text('Out of Stock Only')),
-                    ],
-                    child: Container(
-                      padding: EdgeInsets.symmetric(horizontal: isCompact ? 10 : 12, vertical: isCompact ? 5 : 6),
-                      decoration: BoxDecoration(
-                        color: Colors.white.withOpacity(0.25),
-                        borderRadius: BorderRadius.circular(25),
-                        border: Border.all(color: Colors.white.withOpacity(0.6)),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(Icons.filter_list, color: Colors.white, size: isCompact ? 18 : 20),
-                          SizedBox(width: isCompact ? 6 : 8),
-                          Text(
-                            _filterLabel, // Display the state-managed label
-                            style: TextStyle(
-                                color: Colors.white,
-                                fontSize: isCompact ? 13 : 15,
-                                fontFamily: 'Arial',
-                                fontWeight: FontWeight.w500),
-                          ),
-                          Icon(Icons.arrow_drop_down, color: Colors.white, size: isCompact ? 18 : 20),
-                        ],
-                      ),
-                    ),
-                  ),
-              IconButton(
+IconButton(
   icon: const Icon(Icons.sync, color: Colors.white),
   tooltip: "Sync Prices",
   onPressed: () async {
-    await _syncPendingPrices();
+    final unsynced = await _productDb.getUnsyncedShopPrices();
+
+    for (var product in unsynced) {
+      final success = await _updatePriceOnServer(
+        product['id'],
+        product['shop_price']?.toDouble() ?? 0.0,
+      );
+      if (success) {
+        await _productDb.markShopPriceAsSynced(product['id']);
+      }
+    }
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text("Sync complete")),
+    );
+
+    // Refresh table
+    _initializeData();
   },
 ),
+
                 ],
               ),
               SizedBox(height: isCompact ? 10 : 12),
-              Container(
+            ],
+          ),
+        ),
+      ),
+      body: Column(
+        children: [
+          
+           Padding(
+  padding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 8.0),
+                   child:Container(
                 height: isCompact ? 40 : 44,
                 decoration: BoxDecoration(
                   color: Colors.white,
@@ -658,13 +546,11 @@ void _showError(String message) {
                   },
                 ),
               ),
-            ],
-          ),
-        ),
-      ),
-      body: Column(
-        children: [
+
+           ),
+    
           Expanded(
+            
             child: _loading // Assuming _loading is a state variable
                 ? const Center(
                     child: Column(
@@ -733,6 +619,7 @@ void _showError(String message) {
                                       DataColumn(label: Text('Product Code', style: _headerStyle), onSort: onSort),
                                       DataColumn(label: Text('Original Price', style: _headerStyle), numeric: true, onSort: onSort),
                                       DataColumn(label: Text('LocalShop Price', style: _headerStyle),numeric: true, onSort: onSort),
+                                      DataColumn(label: Text('Price Difference', style: _headerStyle),numeric: true, onSort: onSort),
                                       DataColumn(label: Text('Actions', style: _headerStyle)),
                                      
                                     ],
@@ -743,8 +630,10 @@ void _showError(String message) {
 
   final serialNumber = _currentPage * _rowsPerPage + index + 1;
   final originalPrice = (product['list_price'] ?? 0.0).toDouble();
-  final localShopPrice = (product['local_shop_price'] ?? originalPrice).toDouble(); // Use local_shop_price here
-
+  final localShopPrice = (product['shop_price'] ?? originalPrice).toDouble(); // Use local_shop_price here
+ final double difference = localShopPrice != 0
+    ? (localShopPrice - originalPrice)
+    : 0.0;
   final code = product['default_code'] is String && product['default_code'] != 'false'
       ? product['default_code'] as String
       : '-';
@@ -756,26 +645,24 @@ void _showError(String message) {
       DataCell(Text(code)),
       DataCell(Text('₹${originalPrice.toStringAsFixed(2)}')),
       DataCell(Text('₹${localShopPrice.toStringAsFixed(2)}')), // Corrected to use localShopPrice
-// ... inside your DataCell(IconButton)
+    DataCell(
+  difference != 0 && localShopPrice != 0
+      ? Text(
+          '+ ₹${difference.abs().toStringAsFixed(2)}',
+          style: TextStyle(
+            color: difference > 0 ? Colors.green : Colors.red,
+            fontWeight: FontWeight.bold,
+          ),
+        )
+      : const Text('0.00'), // Empty if no difference or localShopPrice is zero
+),
 DataCell(
-  Row(children: [
-          Tooltip(
-        message: product['updated'] == 0
-            ? "Price is synced with server"
-            : "Price change pending sync",
-        child: Icon(
-          Icons.sync,
-          color: product['updated'] == 0 ? Colors.green : Colors.orange,
-          size: 20,
-        ),
-      ),
-      const SizedBox(width: 8),
- IconButton(
+  IconButton(
     icon: const Icon(Icons.edit, color: Colors.blue),
     tooltip: "Edit Local Shop Price",
     onPressed: () async {
       final controller = TextEditingController(
-        text: localShopPrice.toString(), // Use localShopPrice for consistency
+        text: localShopPrice.toString(),
       );
 
       final newLocalPrice = await showDialog<double>(
@@ -790,36 +677,14 @@ DataCell(
             ),
             actions: [
               TextButton(
-                onPressed: () => Navigator.pop(context), // Cancel edit dialog
+                onPressed: () => Navigator.pop(context),
                 child: const Text("Cancel"),
               ),
               ElevatedButton(
-                onPressed: () async {
+                onPressed: () {
                   final value = double.tryParse(controller.text);
                   if (value != null) {
-                    // Show confirmation dialog
-                    final confirm = await showDialog<bool>(
-                      context: context,
-                      builder: (context) => AlertDialog(
-                        title: const Text('Confirm Update'),
-                        content: Text('Are you sure you want to change the price to ₹${value.toStringAsFixed(2)}?'),
-                        actions: [
-                          TextButton(
-                            onPressed: () => Navigator.pop(context, false), // Cancel confirmation
-                            child: const Text("Cancel"),
-                          ),
-                          ElevatedButton(
-                            onPressed: () => Navigator.pop(context, true), // Confirm update
-                            child: const Text("Confirm"),
-                          ),
-                        ],
-                      ),
-                    );
-
-                    if (confirm == true) {
-                      // If confirmed, save the value and close the edit dialog
-                      Navigator.pop(context, value);
-                    }
+                    Navigator.pop(context, value);
                   }
                 },
                 child: const Text("Save"),
@@ -829,38 +694,31 @@ DataCell(
         },
       );
 
-      // This part runs after both dialogs are closed
-    if (newLocalPrice != null) {
-  // 1️⃣ Save to local SQLite
-  await _localDbHelper.setLocalShopPrice(
-    productId: product['id'],
-    productName: product['display_name'],
-    productCode: product['default_code'],
-    originalPrice: product['list_price'],
-    newLocalShopPrice: newLocalPrice,
-  );
+      if (newLocalPrice != null) {
+        // 1️⃣ Update SQLite locally
+        await _productDb.updateLocalPrice(product['id'], newLocalPrice);
+       await _fetchAndLoadData(); 
+        // 2️⃣ Update in-memory list for immediate UI refresh
+        final index = _allProducts.indexWhere((p) => p['id'] == product['id']);
+        if (index != -1) {
+          _allProducts[index]['local_shop_price'] = newLocalPrice;
+          _allProducts[index]['unsynced'] = true; // mark as unsynced
+        }
 
-  // 2️⃣ Send update to server as well (NEW)
-  await _updatePricesOnServer([
-    {
-      "product_id": product['id'],
-      "changed_price": newLocalPrice,
-    }
-  ]);
+        _applyAllFiltersSortAndPaginate();
 
-  // 3️⃣ Refresh UI
-  await _initializeData();
-}
-
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Price updated locally')),
+        );
+      }
     },
   ),
-
-  ],)
- 
 ),
 
     ],
   );
+
+
 }).toList(),                                  ),
                                 ),
                               ),

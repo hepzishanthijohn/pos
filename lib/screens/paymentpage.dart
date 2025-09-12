@@ -14,6 +14,7 @@ import 'package:rcspos/screens/RazorpayPaymentPage.dart';
 import 'package:rcspos/screens/invoicepage.dart';
 import 'package:rcspos/screens/payment_option_tile.dart';
 import 'package:http/http.dart' as http;
+import 'package:rcspos/services/payment_service.dart';
 import 'package:rcspos/utils/razorpay_web_launcher.dart';
 import 'package:rcspos/utils/urls.dart';
 import 'package:workmanager/workmanager.dart';
@@ -63,6 +64,7 @@ class PaymentPage extends StatefulWidget {
 }
 
 class _PaymentPageState extends State<PaymentPage> {
+  final paymentService = PaymentService();
   double cashAmount = 0.0;
   double bankAmount = 0.0;
   double cardAmount = 0.0;
@@ -91,13 +93,22 @@ class _PaymentPageState extends State<PaymentPage> {
 
   Timer? _syncTimer;
 
-  @override
-  void initState() {
-    super.initState();
-    _initLocalDB();
-    loadPaymentOptions();
-    _syncTimer = Timer.periodic(Duration(minutes: 1), (_) => loadPaymentOptions());
-  }
+@override
+void initState() {
+  super.initState();
+  paymentService.initLocalDB();
+  _loadPaymentOptions();
+  paymentService.registerBackgroundSync(); // <-- background syncing
+}
+
+
+void _loadPaymentOptions() async {
+  final options = await paymentService.fetchPaymentOptions(widget.posId);
+  setState(() {
+    paymentOptions = options;
+  });
+}
+
 
   @override
   void dispose() {
@@ -105,84 +116,6 @@ class _PaymentPageState extends State<PaymentPage> {
     super.dispose();
   }
 
-  void callbackDispatcher() {
-    Workmanager().executeTask((task, inputData) async {
-      if (task == backgroundTaskName) {
-        try {
-          await PaymentMethodSQLiteHelper.instance.init();
-          const apiUrl = "$baseurl/api/pos.payment.method?query={id,name,journal_id,company_id,config_ids}";
-          final response = await http.get(Uri.parse(apiUrl));
-          if (response.statusCode == 200) {
-            final data = jsonDecode(response.body);
-            if (data['result'] is List) {
-              await PaymentMethodSQLiteHelper.instance.upsertPaymentMethods(List<Map<String, dynamic>>.from(data['result']));
-            }
-          }
-        } catch (e) {
-          print("Background sync failed: $e");
-        }
-      }
-      return Future.value(true);
-    });
-  }
-
-  void _initLocalDB() async {
-    await PaymentMethodSQLiteHelper.instance.init();
-  }
-
-  void loadPaymentOptions() async {
-    List<Map<String, dynamic>> options = [];
-    try {
-      options = await fetchPaymentOptions(widget.posId);
-      if (options.isNotEmpty) {
-        await PaymentMethodSQLiteHelper.instance.upsertPaymentMethods(options);
-      } else {
-        options = PaymentMethodSQLiteHelper.instance.fetchPaymentMethodsForConfig(widget.posId);
-      }
-    } catch (e) {
-      options = PaymentMethodSQLiteHelper.instance.fetchPaymentMethodsForConfig(widget.posId);
-    }
-    setState(() {
-      paymentOptions = options;
-    });
-  }
-
-  Future<List<Map<String, dynamic>>> fetchPaymentOptions(int posConfigId) async {
-    const String url = "$baseurl/api/pos.payment.method?query={id,name,journal_id,company_id,config_ids}";
-    final box = await Hive.openBox('login');
-    final rawSession = box.get('session_id');
-    if (rawSession == null || (rawSession as String).trim().isEmpty) return [];
-
-    final sessionId = rawSession.startsWith('session_id=')
-        ? rawSession
-        : 'session_id=$rawSession';
-
-    try {
-      final response = await http.get(
-        Uri.parse(url),
-        headers: {
-          HttpHeaders.cookieHeader: sessionId,
-          HttpHeaders.contentTypeHeader: 'application/json',
-        },
-      );
-
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        if (data['result'] is List) {
-          List result = data['result'];
-          final filtered = result.where((item) {
-            final configIds = List<int>.from(item['config_ids'] ?? []);
-            return configIds.contains(posConfigId);
-          }).toList();
-          return List<Map<String, dynamic>>.from(filtered);
-        }
-      }
-      return [];
-    } catch (e) {
-      print("Error fetching payment methods: $e");
-      return [];
-    }
-  }
 
   Future<int> getLastOrderNumber() async {
     final box = await Hive.openBox('order_data');
@@ -271,6 +204,16 @@ class _PaymentPageState extends State<PaymentPage> {
       date: DateTime.now().toIso8601String(),
       sessionId: sessionId,
     );
+
+    // Reduce stock locally after order placement
+    final productHelper = ProductSQLiteHelper();
+    await productHelper.init();
+    for (var item in widget.cart) {
+      final productId = item['id'] as int;
+      final quantity = (item['quantity'] as num).toDouble();
+      await productHelper.reduceStock(productId, quantity);
+    }
+    productHelper.close();
 
     await showDialog(
       context: context,

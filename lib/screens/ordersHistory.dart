@@ -1059,17 +1059,18 @@ Expanded(
             ),
             child: Row(
               children: [
-                Expanded(
-                  flex: 2,
-                  child: Text(
-                    'Session ID',
-                    style: TextStyle(
-                      fontWeight: FontWeight.w700,
-                      fontSize: isTablet ? 15 : 14,
-                      color: Colors.white,
-                    ),
-                  ),
-                ),
+                // Expanded(
+                //   flex: 2,
+                //   child: Text(
+                //     'Session ID',
+                //     style: TextStyle(
+                //       fontWeight: FontWeight.w700,
+                //       fontSize: isTablet ? 15 : 14,
+                //       color: Colors.white,
+                //     ),
+                //   ),
+                // ),
+               
                 Expanded(
                   flex: 2,
                   child: Text(
@@ -1145,21 +1146,22 @@ Expanded(
               ),
               child: Row(
                 children: [
-                  Expanded(
-                    flex: 2,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  // Expanded(
+                  //   flex: 2,
+                  //   child: Container(
+                  //     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                       
-                      child: Text(
-                        "#${session['session_id'] ?? '-'}",
-                        style: TextStyle(
-                          fontWeight: FontWeight.w700,
-                          fontSize: isTablet ? 15 : 14,
-                          color: const Color(0xFF473992),
-                        ),
-                      ),
-                    ),
-                  ),
+                  //     child: Text(
+                  //       "#${session['session_id'] ?? '-'}",
+                  //       style: TextStyle(
+                  //         fontWeight: FontWeight.w700,
+                  //         fontSize: isTablet ? 15 : 14,
+                  //         color: const Color(0xFF473992),
+                  //       ),
+                  //     ),
+                  //   ),
+                  // ),
+                 
                   Expanded(
                     flex: 2,
                     child: Text(

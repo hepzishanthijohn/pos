@@ -5,10 +5,8 @@ import 'package:flutter/material.dart';
 import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:hive/hive.dart';
-import 'package:connectivity_plus/connectivity_plus.dart';
-import 'package:http/http.dart' as http;
 import 'package:rcspos/localdb/customersqlitehelper.dart';
-import 'package:rcspos/utils/urls.dart'; // Ensure this path is correct
+import 'package:rcspos/utils/urls.dart';
 
 
 class CreateCustomerPage extends StatefulWidget {
@@ -86,7 +84,17 @@ class _CreateCustomerPageState extends State<CreateCustomerPage> {
   void initState() {
     super.initState();
     customerHelper = Customersqlitehelper.instance;
+    _initializeDatabase();
     initializeSession();
+  }
+
+  Future<void> _initializeDatabase() async {
+    try {
+      await customerHelper.init();
+      debugPrint('✅ Customer database initialized successfully');
+    } catch (e) {
+      debugPrint('❌ Error initializing customer database: $e');
+    }
   }
 
   @override
@@ -121,109 +129,8 @@ class _CreateCustomerPageState extends State<CreateCustomerPage> {
     debugPrint("✅ Session ID: $sessionId");
 
     // syncUnsyncedCustomers();
-    listenToConnectivityChanges();
   }
 
-  void listenToConnectivityChanges() {
-    Connectivity().onConnectivityChanged.listen((result) {
-      if (result != ConnectivityResult.none) {
-        // syncUnsyncedCustomers();
-      }
-    });
-  }
-
-
-  Future<bool> isOnline() async {
-    var connectivityResult = await Connectivity().checkConnectivity();
-    return connectivityResult != ConnectivityResult.none;
-  }
-
-  Future<bool> postCustomerToServer(Map<String, dynamic> customer) async {
-    
-
-    try {
-      final box = await Hive.openBox('login');
-      final rawSession = box.get('session_id');
-      if (rawSession == null || (rawSession as String).trim().isEmpty) {
-        debugPrint("❌ No session ID available for posting customer.");
-        return false;
-      }
-      final sessionId = rawSession.startsWith('session_id=')
-          ? rawSession
-          : 'session_id=$rawSession';
-    String fullAddress = [
-      contactAddressController.text.trim(),
-      street2Controller.text.trim(),
-      cityController.text.trim(),
-      zipController.text.trim()
-    ].where((part) => part.isNotEmpty).join(', ');
-
-   final customerData = {
-  'name': nameController.text.trim(),
-  'phone': phoneController.text.trim(), // Keep as string
-  'email': emailController.text.trim().isNotEmpty ? emailController.text.trim() : null,
-  'company_type': _selectedType,
-  'contact_address': fullAddress,
-  if (_selectedType == 'company' && vatController.text.trim().isNotEmpty)
-    'gst_number': vatController.text.trim(),
-  if (_createCreditRequest) ...{
-    'create_credit_request': true,
-    'req_credit_days': creditDaysController.text.trim(),
-    'req_credit_amount': creditAmountController.text.trim(),
-    'reason': reasonController.text.trim(),
-  }
-};
-print('Customer Data Map Before Encoding: $customerData');
-print('Posting customer data: ${jsonEncode(customerData)}');
-
-
-final response = await http.post(
-  Uri.parse('$baseurl/mobile/create_customers'),
-  headers: {
-    HttpHeaders.cookieHeader: sessionId,
-    HttpHeaders.contentTypeHeader: 'application/json',
-  },
-  body: jsonEncode(customerData),
-);
-
-
-
-      if (response.statusCode == 200) {
-        final responseData = jsonDecode(response.body);
-
-        print('Response status: ${response.statusCode}');
-print('Response body: ${response.body}');
-
-
-        print('responseData: ${responseData}');
-        print('CustomerData: ${jsonEncode(customerData)}');
-        
-        // Handle both array and object responses
-        if (responseData is List && responseData.isNotEmpty) {
-          final firstItem = responseData[0];
-          if (firstItem['status'] == 'success') {
-            print('✅ Customer posted successfully: ${response.body}');
-            return true;
-          } else {
-            print('❌ Odoo Error: ${response.body}');
-            return false;
-          }
-        } else if (responseData['status'] == 'success') {
-          print('✅ Customer posted successfully: ${response.body}');
-          return true;
-        } else {
-          print('❌ Odoo Error: ${response.body}');
-          return false;
-        }
-      } else {
-        print('❌ HTTP Error ${response.statusCode}: ${response.body}');
-        return false;
-      }
-    } catch (e, stack) {
-      print('❌ Exception posting customer: $e\n$stack');
-      return false;
-    }
-  }
 
   Future<bool> storeCustomerLocally(Map<String, dynamic> customerData, {bool synced = false}) async {
     try {
@@ -236,207 +143,89 @@ print('Response body: ${response.body}');
     }
   }
 
-  void _onCreatePressed() async {
-    if (!_formKey.currentState!.validate()) {
-      Scrollable.ensureVisible(
-        _formKey.currentContext!,
-        duration: const Duration(milliseconds: 300),
-        curve: Curves.easeIn,
-        alignment: 0.5,
-      );
-      return;
-    }
-
-    final name = nameController.text.trim();
-
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        contentPadding: const EdgeInsets.fromLTRB(24, 20, 24, 10),
-        title: Column(
-          children: const [
-            Icon(Icons.help_outline, size: 48, color: Color(0xFF018B52)),
-            SizedBox(height: 10),
-            Text(
-              'Confirmation',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontFamily: 'Arial',
-                fontWeight: FontWeight.bold,
-                fontSize: 20,
-                color: Color(0xFF018B52),
-              ),
-            ),
-          ],
-        ),
-        content: Text(
-          'Are you sure you want to create Customer "$name"?',
-          textAlign: TextAlign.center,
-          style: const TextStyle(fontFamily: 'Arial', fontSize: 16),
-        ),
-        actionsAlignment: MainAxisAlignment.center,
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            style: TextButton.styleFrom(
-              foregroundColor: Colors.grey[700],
-              textStyle: const TextStyle(fontFamily: 'Arial', fontSize: 16),
-            ),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton.icon(
-            icon: const Icon(Icons.check_circle_outline),
-            label: const Text('Yes, Create'),
-            onPressed: () async {
-              Navigator.pop(ctx);
-
-              final customerData = {
-                'name': nameController.text.trim(),
-                'phone': phoneController.text.trim(),
-                'email': emailController.text.trim().isNotEmpty ? emailController.text.trim() : null,
-                'company_type': _selectedType,
-                'contact_address': [
-                  contactAddressController.text.trim(),
-                  street2Controller.text.trim(),
-                  cityController.text.trim(),
-                  zipController.text.trim()
-                ].where((part) => part.isNotEmpty).join(', '),
-                if (_selectedType == 'company' && vatController.text.trim().isNotEmpty)
-                  'gst_number': vatController.text.trim(),
-                if (_createCreditRequest) ...{
-                  'create_credit_request': 'true',
-                  'req_credit_days': creditDaysController.text.trim(),
-                  'req_credit_amount': creditAmountController.text.trim(),
-                  'reason': reasonController.text.trim(),
-                }
-              };
-
-              final online = await isOnline();
-              bool posted = false;
-
-              if (online) {
-                posted = await postCustomerToServer(customerData);
-              }
-
-              await storeCustomerLocally(customerData, synced: posted);
-
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text(
-                    posted
-                        ? "✅ Customer posted to server and saved locally"
-                        : "📴 Offline: Customer saved locally",
-                  ),
-                ),
-              );
-
-              Navigator.pop(context, true);
-            },
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF018B52),
-              foregroundColor: Colors.white,
-              textStyle: const TextStyle(fontFamily: 'Arial', fontWeight: FontWeight.bold),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-            ),
-          ),
-        ],
-      ),
+void _onCreatePressed() async {
+  if (!_formKey.currentState!.validate()) {
+    Scrollable.ensureVisible(
+      _formKey.currentContext!,
+      duration: const Duration(milliseconds: 300),
+      curve: Curves.easeIn,
+      alignment: 0.5,
     );
+    return;
+  }
 
-    if (confirmed != true) return;
+  final name = nameController.text.trim();
+  final phone = phoneController.text.trim();
 
-    String fullAddress = [
-      contactAddressController.text.trim(),
-      street2Controller.text.trim(),
-      cityController.text.trim(),
-      zipController.text.trim()
-    ].where((part) => part.isNotEmpty).join(', ');
+  // Check if phone number already exists
+  if (await customerHelper.isPhoneExists(phone)) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('This customer with this number already exists')),
+    );
+    return;
+  }
 
-    final customerData = {
-      'name': name.trim(),
-      'phone': phoneController.text.trim().toString(),
-      'email': emailController.text.trim().isNotEmpty ? emailController.text.trim() : null,
-      'company_type': _selectedType,
-      'contact_address': fullAddress,
-      if (_selectedType == 'company' && vatController.text.trim().isNotEmpty)
-        'gst_number': vatController.text.trim(),
-      if (_createCreditRequest) ...{
-        'create_credit_request': 'true',
-        'req_credit_days': creditDaysController.text.trim(),
-        'req_credit_amount': creditAmountController.text.trim(),
-        'reason': reasonController.text.trim(),
-      }
-    };
-
-    debugPrint('Attempting to create customer locally with: $customerData');
-
-    final localSuccess = await storeCustomerLocally(customerData);
-
-    if (localSuccess) {
-      final connectivityResult = await Connectivity().checkConnectivity();
-
-      if (connectivityResult != ConnectivityResult.none) {
-        debugPrint('Device is online. Attempting to sync all unsynced customers.');
-        // await syncUnsyncedCustomers();
-        await postCustomerToServer(customerData);
-      }
-    }
-  
-
-  showDialog(
+  // The entire logic should be within the confirmation dialog
+  await showDialog<void>(
     context: context,
-    barrierDismissible: false,
     builder: (ctx) => AlertDialog(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      contentPadding: const EdgeInsets.fromLTRB(24, 20, 24, 10),
-      title: Column(
-        children: [
-          Icon(
-            localSuccess ? Icons.check_circle_outline : Icons.error_outline,
-            size: 48,
-            color: localSuccess ? const Color(0xFF018B52) : Colors.red,
-          ),
-          const SizedBox(height: 10),
-          Text(
-            localSuccess ? 'Customer Created' : 'Creation Failed',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontFamily: 'Arial',
-              fontWeight: FontWeight.bold,
-              fontSize: 20,
-              color: localSuccess ? const Color(0xFF018B52) : Colors.red,
-            ),
-          ),
-        ],
-      ),
-      content: Text(
-        localSuccess
-            ? 'Customer "$name" has been created locally and queued for sync.'
-            : 'Failed to create customer "$name" locally. Please try again.',
-        textAlign: TextAlign.center,
-        style: const TextStyle(fontFamily: 'Arial', fontSize: 16),
-      ),
-      actionsAlignment: MainAxisAlignment.center,
+      title: const Text('Confirmation'),
+      content: Text('Are you sure you want to create Customer "$name"?'),
       actions: [
         TextButton(
-          onPressed: () {
-            Navigator.pop(ctx);
+          onPressed: () => Navigator.pop(ctx),
+          child: const Text('Cancel'),
+        ),
+        ElevatedButton(
+          onPressed: () async {
+            // All customer creation and saving logic goes here
+            Navigator.of(ctx).pop(); // Close the dialog immediately
+
+            final customerData = {
+              'name': nameController.text.trim(),
+              'phone': phoneController.text.trim(),
+              'email': emailController.text.trim().isNotEmpty ? emailController.text.trim() : null,
+              'company_type': _selectedType,
+              'contact_address': [
+                contactAddressController.text.trim(),
+                street2Controller.text.trim(),
+                cityController.text.trim(),
+                zipController.text.trim()
+              ].where((part) => part.isNotEmpty).join(', '),
+              if (_selectedType == 'company' && vatController.text.trim().isNotEmpty)
+                'gst_number': vatController.text.trim(),
+              if (_createCreditRequest) ...{
+                'create_credit_request': 'true',
+                'req_credit_days': creditDaysController.text.trim(),
+                'req_credit_amount': creditAmountController.text.trim(),
+                'reason': reasonController.text.trim(),
+              }
+            };
+
+            // Store customer locally using SQLite helper
+            final localSuccess = await storeCustomerLocally(customerData);
+
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  localSuccess
+                      ? "✅ Customer created locally successfully!"
+                      : "❌ Failed to save customer locally.",
+                ),
+              ),
+            );
+
+            // Pop the current page after a successful local save
             if (localSuccess) {
-              Navigator.pop(context, true);
+              Navigator.of(context).pop(true);
             }
           },
-          style: TextButton.styleFrom(
-            foregroundColor: localSuccess ? const Color(0xFF018B52) : Colors.red,
-            textStyle: const TextStyle(fontFamily: 'Arial', fontSize: 16, fontWeight: FontWeight.bold),
-          ),
-          child: const Text('OK'),
+          child: const Text('Yes, Create'),
         ),
       ],
     ),
   );
 }
-  @override
   Widget build(BuildContext context) {
     final isMobile = MediaQuery.of(context).size.width < 600;
 

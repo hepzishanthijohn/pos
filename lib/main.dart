@@ -9,7 +9,8 @@ import 'package:rcspos/localdb/CloseSessionSqliteHelper.dart';
 import 'package:rcspos/localdb/PaymentMethodSQLiteHelper.dart';
 
 import 'package:rcspos/localdb/customersqlitehelper.dart';
-import 'package:rcspos/localdb/localshopsqlitehelper.dart';
+import 'package:rcspos/localdb/localshop_sqlite_helper.dart';
+
 import 'package:rcspos/localdb/orders_sqlite_helper.dart';
 import 'package:rcspos/localdb/posconfigsqlitehelper.dart';
 import 'package:rcspos/localdb/product_sqlite_helper.dart';
@@ -41,6 +42,7 @@ await posConfigSQLiteHelper.instance.database;
   final dbpath =await posConfigSQLiteHelper.instance.getDatabasePath();
   debugPrint('posconfig dbpath: $dbpath');
   //  await Customersqlitehelper.instance.clearCustomersTable();
+await ProductSQLiteHelper().init();
 
 await PaymentMethodSQLiteHelper.instance.init();
 final paymentpath = PaymentMethodSQLiteHelper.instance.dbpath;

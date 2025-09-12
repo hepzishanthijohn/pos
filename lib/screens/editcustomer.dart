@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:hive/hive.dart';
 import 'package:http/http.dart' as http;
 import 'package:rcspos/localdb/customersqlitehelper.dart';
+import 'package:rcspos/models/customer_model.dart';
 import 'package:rcspos/screens/customerpage.dart';
 import 'package:rcspos/utils/urls.dart';
 
@@ -169,6 +170,15 @@ Future<bool> _updateCustomer(int id, Map<String, dynamic> updatedData) async {
     if (!_formKey.currentState!.validate()) return;
 
     final name = nameController.text.trim();
+    final phone = phoneController.text.trim();
+
+    // Check if phone number already exists (excluding current customer)
+    if (await Customersqlitehelper.instance.isPhoneExists(phone, excludeId: widget.customer.id)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('This customer with this number already exists')),
+      );
+      return;
+    }
 
     final confirmed = await showDialog<bool>(
       context: context,

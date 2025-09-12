@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:hive/hive.dart';
 import 'package:http/http.dart' as http;
 import 'package:rcspos/localdb/customersqlitehelper.dart';
+import 'package:rcspos/models/customer_model.dart';
 import 'package:rcspos/screens/CreditCustomersPage.dart';
 import 'package:rcspos/screens/createcustomer.dart';
 import 'package:rcspos/screens/editcustomer.dart'; // Ensure this exists and expects a 'Customer' object
@@ -20,39 +21,6 @@ const TextStyle _headerStyle = TextStyle(
   color: Colors.white,
 );
 
-class Customer {
-  final int id;
-  final String name;
-  final String? email;
-  final String? phone;
-  final String contactAddress;
-  final Map<String, dynamic> posConfig;
-  final String companyType;
-
-  Customer({
-    required this.id,
-    required this.name,
-    required this.posConfig,
-    this.email,
-    this.phone,
-    required this.contactAddress,
-    required this.companyType,
-  });
-
-  factory Customer.fromMap(Map<String, dynamic> map) {
-    return Customer(
-      id: map['id'] as int,
-      name: map['name'] ?? '',
-      email: map['email'] == false ? null : map['email'] as String?,
-      phone: map['phone'] == false ? null : map['phone'] as String?,
-      contactAddress: map['contact_address'] ?? '',
-      companyType: map['company_type'] ?? 'person',
-      posConfig: map['posConfig'] is Map<String, dynamic>
-          ? map['posConfig'] as Map<String, dynamic>
-          : <String, dynamic>{},
-    );
-  }
-}
 
 class CustomerPage extends StatefulWidget {
 
@@ -91,21 +59,31 @@ class _CustomerPageState extends State<CustomerPage> {
 void initState() {
   super.initState();
   customerDbHelper = Customersqlitehelper.instance;
+  _initializeDatabase();
+}
 
-  // Always load local customers first
-  _loadCustomersFromLocal();
+Future<void> _initializeDatabase() async {
+  try {
+    await customerDbHelper.init();
+    debugPrint('✅ Customer database initialized successfully in CustomerPage');
 
-  // Then try to sync with server
-  if (!_hasSyncedOnce) {
-    _hasSyncedOnce = true;
-    _syncCustomersWithServer();
+    // Always load local customers first
+    await _loadCustomersFromLocal();
 
-    _syncTimer = Timer.periodic(
-      const Duration(minutes: 10),
-      (_) async {
-        await _syncCustomersWithServer();
-      },
-    );
+    // Then try to sync with server
+    if (!_hasSyncedOnce) {
+      _hasSyncedOnce = true;
+      _syncCustomersWithServer();
+
+      _syncTimer = Timer.periodic(
+        const Duration(minutes: 10),
+        (_) async {
+          await _syncCustomersWithServer();
+        },
+      );
+    }
+  } catch (e) {
+    debugPrint('❌ Error initializing customer database in CustomerPage: $e');
   }
 }
 
@@ -158,9 +136,11 @@ final customerMaps = customerList.map((customer) => {
   // Add any other needed fields here
 }).toList();
 
-await customerDbHelper.clearCustomersTable();
-await customerDbHelper.insertCustomers(customerMaps);
 
+      await customerDbHelper.insertCustomers(customerMaps);
+
+      // Load all customers from local DB to include unsynced local ones
+      await _loadCustomersFromLocal();
 
     } else {
       ScaffoldMessenger.of(context).showSnackBar(

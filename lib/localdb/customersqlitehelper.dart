@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:rcspos/models/customer_model.dart';
 
 import 'package:rcspos/screens/customerpage.dart';
 import 'package:sqlite3/sqlite3.dart';
@@ -384,5 +385,17 @@ Future<void> markCustomerAsSynced(int localId, int? remoteId) async {
   _db?.execute('DELETE FROM customers;');
   print('All customer data cleared from table.');
 }
+
+  /// Check if phone number already exists
+  Future<bool> isPhoneExists(String phone, {int? excludeId}) async {
+    if (_db == null) throw Exception("DB not initialized");
+    final stmt = _db!.prepare('SELECT id FROM customers WHERE phone = ?');
+    final result = stmt.select([phone]);
+    stmt.dispose();
+
+    if (result.isEmpty) return false;
+    if (excludeId != null && result.first['id'] == excludeId) return false;
+    return true;
+  }
 
 }

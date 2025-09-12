@@ -261,17 +261,17 @@ class __UnifiedContentState extends State<_UnifiedContent> {
                     letterSpacing: 1.2,
                   ),
                 ),
-                const SizedBox(height: 0),
-                Text(
-                  "Point of Sale System",
-                  textAlign: TextAlign.center,
-                  style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                    color: const Color.fromARGB(255, 250, 249, 249),
-                    fontSize: 16,
-                    letterSpacing: 0.5,
-                  ),
-                ),
-                const SizedBox(height: 2),
+                // const SizedBox(height: 0),
+                // Text(
+                //   "Point of Sale System",
+                //   textAlign: TextAlign.center,
+                //   style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                //     color: const Color.fromARGB(255, 250, 249, 249),
+                //     fontSize: 16,
+                //     letterSpacing: 0.5,
+                //   ),
+                // ),
+                // const SizedBox(height: 2),
                  Text(
                   'Sign in to your account',
                   style: Theme.of(context).textTheme.bodyMedium?.copyWith(
@@ -487,20 +487,20 @@ class __UnifiedContentState extends State<_UnifiedContent> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    Icon(
-                      Icons.security_rounded,
-                      size: 18,
-                      color: Colors.grey[600],
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      'Secure Login',
-                      style: TextStyle(
-                        color: Colors.grey[600],
-                        fontSize: 14,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
+                    // Icon(
+                    //   Icons.security_rounded,
+                    //   size: 18,
+                    //   color: Colors.grey[600],
+                    // ),
+                    // const SizedBox(width: 8),
+                    // Text(
+                    //   'Secure Login',
+                    //   style: TextStyle(
+                    //     color: Colors.grey[600],
+                    //     fontSize: 14,
+                    //     fontWeight: FontWeight.w500,
+                    //   ),
+                    // ),
                   ],
                 ),
               ],

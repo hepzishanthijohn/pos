@@ -58,33 +58,37 @@ Widget _tableHeader(String text) => Container(
       bottom: BorderSide(color: Colors.grey[300]!, width: 1),
     ),
   ),
-  child: Text(
-    text, 
-    style: const TextStyle(
-      fontWeight: FontWeight.w600, 
-      color: Color(0xFF495057),
-      fontSize: 13,
-      letterSpacing: 0.3
+  child: Align(
+    alignment: Alignment.centerLeft, // left align header text
+    child: Text(
+      text, 
+      style: const TextStyle(
+        fontWeight: FontWeight.w600, 
+        color: Color(0xFF495057),
+        fontSize: 13,
+        letterSpacing: 0.3,
+      ),
     ),
-    textAlign: TextAlign.center,
   ),
 );
 
-Widget _tableCell(String text, {bool isNumeric = false}) => Container(
+Widget _tableCell(String text) => Container(
   padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
   decoration: BoxDecoration(
     border: Border(
       bottom: BorderSide(color: Colors.grey[200]!, width: 0.5),
     ),
   ),
-  child: Text(
-    text, 
-    style: const TextStyle(
-      fontSize: 13,
-      color: Color(0xFF212529),
-      fontWeight: FontWeight.w400
+  child: Align(
+    alignment: Alignment.centerLeft, // everything left-aligned
+    child: Text(
+      text,
+      style: const TextStyle(
+        fontSize: 13,
+        color: Color(0xFF212529),
+        fontWeight: FontWeight.w400,
+      ),
     ),
-    textAlign: isNumeric ? TextAlign.right : TextAlign.left,
   ),
 );
 
@@ -145,7 +149,7 @@ class _PurchaseDetailsPageState extends State<PurchaseDetailsPage> {
         ],
       ),
       child: Padding(
-        padding: const EdgeInsets.all(14),
+        padding: const EdgeInsets.all(8),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -158,7 +162,7 @@ class _PurchaseDetailsPageState extends State<PurchaseDetailsPage> {
                 ),
                 borderRadius: BorderRadius.circular(12),
               ),
-              padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 24),
+              padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 24),
               child: Row(
                 children: [
                   const Icon(Icons.receipt_long, color: Colors.white, size: 20),
@@ -191,7 +195,7 @@ class _PurchaseDetailsPageState extends State<PurchaseDetailsPage> {
                 ],
               ),
             ),
-            const SizedBox(height: 24),
+            const SizedBox(height: 10),
             
             // Responsive row layout for order info
             LayoutBuilder(
@@ -215,7 +219,7 @@ class _PurchaseDetailsPageState extends State<PurchaseDetailsPage> {
                           Expanded(child: _buildInfoColumn("Date & Time", DateFormat('dd MMM yyyy, hh:mm a').format(DateTime.parse(purchase!['purchase_date'])))),
                         ],
                       ),
-                      const SizedBox(height: 16),
+                      const SizedBox(height: 10),
                       Row(
                         children: [
                           Expanded(child: _buildStatusColumn()),
@@ -239,12 +243,12 @@ class _PurchaseDetailsPageState extends State<PurchaseDetailsPage> {
               },
             ),
             
-            const SizedBox(height: 24),
+            const SizedBox(height:0),
             const Divider(color: Color(0xFFE9ECEF)),
-            const SizedBox(height: 16),
+            const SizedBox(height: 1),
             
-            Text("Supplier Information", style: sectionStyle.copyWith(fontSize: 16)),
-            const SizedBox(height: 16),
+            Text("Customer Information", style: sectionStyle.copyWith(fontSize: 16)),
+            const SizedBox(height: 5),
             
             // Responsive supplier info
             LayoutBuilder(
@@ -252,7 +256,7 @@ class _PurchaseDetailsPageState extends State<PurchaseDetailsPage> {
                 if (constraints.maxWidth > 500) {
                   return Row(
                     children: [
-                      Expanded(child: _buildInfoColumn("Supplier Name", purchase!['supplier_name'] ?? '--')),
+                      Expanded(child: _buildInfoColumn("Customer Name", purchase!['supplier_name'] ?? '--')),
                       Expanded(child: _buildInfoColumn("Contact Number", purchase!['supplier_phone'] ?? "Not provided")),
                     ],
                   );
@@ -291,7 +295,7 @@ class _PurchaseDetailsPageState extends State<PurchaseDetailsPage> {
         Text("Status", style: labelStyle),
         const SizedBox(height: 4),
         Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 0),
           decoration: BoxDecoration(
             color: purchase!['status'] == 'completed' 
                 ? const Color(0xFF28A745) 
@@ -339,7 +343,7 @@ class _PurchaseDetailsPageState extends State<PurchaseDetailsPage> {
               ),
               borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
             ),
-            padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 24),
+            padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 24),
             child: Row(
               children: [
                 const Icon(Icons.inventory_2, color: Colors.white, size: 20),
@@ -375,16 +379,17 @@ class _PurchaseDetailsPageState extends State<PurchaseDetailsPage> {
           
           // Table layout for items
           Padding(
-            padding: const EdgeInsets.all(20.0),
+            padding: const EdgeInsets.all(2.0),
             child: Table(
               border: TableBorder(
                 horizontalInside: BorderSide(color: Colors.grey[200]!, width: 1),
               ),
               columnWidths: const {
-                0: FlexColumnWidth(4),
-                1: FlexColumnWidth(2),
-                2: FlexColumnWidth(2.5),
+                0: FlexColumnWidth(1),
+                1: FlexColumnWidth(4),
+                2: FlexColumnWidth(2),
                 3: FlexColumnWidth(2.5),
+                4: FlexColumnWidth(2.5),
               },
               children: [
                 TableRow(
@@ -393,20 +398,26 @@ class _PurchaseDetailsPageState extends State<PurchaseDetailsPage> {
                     borderRadius: BorderRadius.circular(8),
                   ),
                   children: [
+                     _tableHeader("S.No"),
                     _tableHeader("Product Name"),
                     _tableHeader("Quantity"),
                     _tableHeader("Unit Price"),
                     _tableHeader("Total Amount"),
                   ],
                 ),
-                ...items.map((item) => TableRow(
+                ...items.asMap().entries.map((entry) {
+                final index = entry.key + 1; // Serial number starts from 1
+                final item = entry.value;
+                return TableRow(
                   children: [
+                    _tableCell(index.toString()),
                     _tableCell(item['product_name'].toString()),
-                    _tableCell(item['quantity'].toString(), isNumeric: true),
-                    _tableCell("₹${(item['price_per_unit'] ?? 0.0).toStringAsFixed(2)}", isNumeric: true),
-                    _tableCell("₹${(item['item_total'] ?? 0.0).toStringAsFixed(2)}", isNumeric: true),
+                    _tableCell(item['quantity'].toString()),
+                    _tableCell("₹${(item['price_per_unit'] ?? 0.0).toStringAsFixed(2)}"),
+                    _tableCell("₹${(item['item_total'] ?? 0.0).toStringAsFixed(2)}"),
                   ],
-                )),
+                );
+              }).toList(),
               ],
             ),
           ),
@@ -435,7 +446,7 @@ class _PurchaseDetailsPageState extends State<PurchaseDetailsPage> {
         ],
       ),
       child: Padding(
-        padding: const EdgeInsets.all(24),
+        padding: const EdgeInsets.all(10),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -457,7 +468,7 @@ class _PurchaseDetailsPageState extends State<PurchaseDetailsPage> {
                 Text("Order Summary", style: sectionStyle),
               ],
             ),
-            const SizedBox(height: 20),
+            const SizedBox(height: 10),
             
             Container(
               padding: const EdgeInsets.all(16),
