@@ -386,6 +386,10 @@ if (updatedCart != null && updatedCart is List<Map<String, dynamic>>) {
 }
 
 
+void _startNewCustomerSession(){
+
+}
+
   @override
   Widget build(BuildContext context) {
     final isDesktop = MediaQuery.of(context).size.width >= 900;
@@ -667,6 +671,14 @@ child: PopupMenuButton<String>(
 ),
 
 ),
+IconButton(
+  icon: const Icon(Icons.note_add, color: Colors.white, size: 28),
+  tooltip: 'New Billing',
+  onPressed: () {
+    _startNewCustomerSession(); // Your method to start a new session
+  },
+),
+
 
                 // More Options
                 PopupMenuButton<String>(

@@ -73,14 +73,58 @@ class POSConfigService {
 
   return null;
 }
+// Future<String> getShopOwnerName() async {
+//   final configs = await _sqlite.getAllConfigs();
+//   if (configs.isEmpty) return 'Unknown';
+
+//   final dynamic adminRaw = configs.first['shop_admin_ids'];
+//   List<dynamic> adminList = [];
+
+//   // Handle cases: stored as JSON string or as a native list
+//   if (adminRaw != null) {
+//     if (adminRaw is String) {
+//       try {
+//         adminList = jsonDecode(adminRaw) as List<dynamic>;
+//       } catch (_) {
+//         adminList = [];
+//       }
+//     } else if (adminRaw is List) {
+//       adminList = adminRaw;
+//     }
+//   }
+
+//   if (adminList.isEmpty) return 'Unknown';
+
+//   // Extract names safely
+//   final names = adminList
+//       .whereType<Map>()
+//       .map((admin) => admin['name']?.toString())
+//       .where((name) => name != null && name.trim().isNotEmpty)
+//       .cast<String>()
+//       .toList();
+
+//   return names.isNotEmpty ? names.join(', ') : 'Unknown';
+// }
+
+
+Future<String> getShopAddress() async {
+  final configs = await _sqlite.getAllConfigs();
+  if (configs.isEmpty) return 'Unknown Address';
+
+  final address = configs.first['shop_addrs'];
+  if (address == null || address.toString().trim().isEmpty) {
+    return 'Unknown Address';
+  }
+  return address.toString();
+}
+
 Future<String> getShopOwnerName() async {
   final configs = await _sqlite.getAllConfigs();
-  if (configs.isEmpty) return 'Unknown';
+  if (configs.isEmpty) return 'Unknown Owner';
 
   final dynamic adminRaw = configs.first['shop_admin_ids'];
   List<dynamic> adminList = [];
 
-  // Handle cases: stored as JSON string or as a native list
   if (adminRaw != null) {
     if (adminRaw is String) {
       try {
@@ -93,9 +137,8 @@ Future<String> getShopOwnerName() async {
     }
   }
 
-  if (adminList.isEmpty) return 'Unknown';
+  if (adminList.isEmpty) return 'Unknown Owner';
 
-  // Extract names safely
   final names = adminList
       .whereType<Map>()
       .map((admin) => admin['name']?.toString())
@@ -103,8 +146,9 @@ Future<String> getShopOwnerName() async {
       .cast<String>()
       .toList();
 
-  return names.isNotEmpty ? names.join(', ') : 'Unknown';
+  return names.isNotEmpty ? names.join(', ') : 'Unknown Owner';
 }
+
 
 
   /// ⏳ Sync mechanism (e.g., called periodically)

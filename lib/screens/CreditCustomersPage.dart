@@ -4,6 +4,7 @@ import 'package:intl/intl.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:hive_flutter/hive_flutter.dart';
+import 'package:rcspos/Exportsheet/export_customercredit_service.dart';
 import 'package:rcspos/localdb/CreditCustomerSQLiteHelper.dart';
 import 'package:rcspos/screens/CreditEditDialog.dart'; // This should now be CreditApproveDialog
 import 'package:rcspos/utils/urls.dart';
@@ -246,6 +247,16 @@ Future<void> _fetchCreditCustomers({bool fromServer = true}) async {
       _customers.clear();
     });
   }
+
+}
+
+
+void _exportExcel() async{
+
+}
+
+void _exportPdf() async{
+
 }
 
   static Map<String, dynamic> _formatCustomerData(Map<String, dynamic> cust) {
@@ -421,6 +432,68 @@ Future<void> _fetchCreditCustomers({bool fromServer = true}) async {
                 ],
               ),
             ),
+// Replace your current Wrap(...) for buttons with this:
+Padding(
+  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+  child: Row(
+    mainAxisAlignment: MainAxisAlignment.end, // Align to right
+    children: [
+      ElevatedButton.icon(
+        style: ElevatedButton.styleFrom(backgroundColor: const Color.fromARGB(255, 1, 165, 10)),
+   icon: const Icon(
+    Icons.file_download,
+    color: Colors.white, // Set icon color to white
+  ),
+        label: const Text("Export Excel",style: TextStyle(color:Colors.white),),
+        onPressed: () {
+          ExportService.exportToExcel(
+            context: context,
+            data: filteredCustomers,
+            title: "Credit Customers",
+            headers: [
+              'name',
+              'phone',
+              'status',
+              'requested',
+              'approved',
+              'days_requested',
+              'days',
+              'requestedDate',
+              'approvedDate',
+              'reason',
+            ],
+          );
+        },
+      ),
+      const SizedBox(width: 12),
+      ElevatedButton.icon(
+        style: ElevatedButton.styleFrom(backgroundColor: const Color.fromARGB(255, 235, 6, 2)),
+        icon: const Icon(Icons.picture_as_pdf, color: Colors.white,),
+        label: const Text("Export PDF",style: TextStyle(color:Colors.white),),
+        onPressed: () {
+          ExportService.exportToPdf(
+            context: context,
+            data: filteredCustomers,
+            title: "Credit Customers",
+            headers: [
+              'name',
+              'phone',
+              'status',
+              'requested',
+              'approved',
+              'days_requested',
+              'days',
+              'requestedDate',
+              'approvedDate',
+              'reason',
+            ],
+          );
+        },
+      ),
+    ],
+  ),
+),
+
           Expanded(
             child: LayoutBuilder(
               builder: (context, constraints) {

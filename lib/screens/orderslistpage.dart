@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:rcspos/Exportsheet/export_orders_service.dart';
 
 import 'package:rcspos/localdb/orders_sqlite_helper.dart';
 import 'package:intl/intl.dart'; // Add this import
@@ -136,52 +137,55 @@ class _OrderListPageState extends State<OrderListPage> {
     }
     return true; // Permissions not needed for other platforms or already granted
   }
+void _exportPdf() async {
+  await PdfExportService.exportOrdersPdf(context, _filteredOrders);
+}
 
-  void _exportCSV() async {
-    if (!await _requestStoragePermission()) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Storage permission denied. Cannot export file.')),
-        );
-      }
-      return;
-    }
+  // void _exportCSV() async {
+  //   if (!await _requestStoragePermission()) {
+  //     if (mounted) {
+  //       ScaffoldMessenger.of(context).showSnackBar(
+  //         const SnackBar(content: Text('Storage permission denied. Cannot export file.')),
+  //       );
+  //     }
+  //     return;
+  //   }
 
-    final rows = <List<dynamic>>[
-      ["Order ID", "Customer", "Phone", "Total Amount", "Tax", "Payment Method", "Paid Amount", "Change Amount", "Discount", "Date"],
-      ..._filteredOrders.map((order) => [
-            order['order_id'],
-            order['customer_name'],
-            order['customer_phone'],
-            order['total'],
-            order['tax'],
-            order['payment_method'],
-            order['paid_amount'],
-            order['change_amount'],
-            order['discount'],
-            // Use 'date' if available, otherwise 'timestamp'
-            DateFormat('yyyy-MM-dd HH:mm:ss').format(DateTime.parse(order['date'] ?? order['timestamp'])),
-          ]),
-    ];
+  //   final rows = <List<dynamic>>[
+  //     ["Order ID", "Customer", "Phone", "Total Amount", "Tax", "Payment Method", "Paid Amount", "Change Amount", "Discount", "Date"],
+  //     ..._filteredOrders.map((order) => [
+  //           order['order_id'],
+  //           order['customer_name'],
+  //           order['customer_phone'],
+  //           order['total'],
+  //           order['tax'],
+  //           order['payment_method'],
+  //           order['paid_amount'],
+  //           order['change_amount'],
+  //           order['discount'],
+  //           // Use 'date' if available, otherwise 'timestamp'
+  //           DateFormat('yyyy-MM-dd HH:mm:ss').format(DateTime.parse(order['date'] ?? order['timestamp'])),
+  //         ]),
+  //   ];
 
-    final csvData = const ListToCsvConverter().convert(rows);
-    final directory = await getApplicationDocumentsDirectory();
-    final path = "${directory.path}/orders_${DateFormat('yyyyMMdd_HHmmss').format(DateTime.now())}.csv";
-    final file = File(path);
-    await file.writeAsString(csvData);
+  //   final csvData = const ListToCsvConverter().convert(rows);
+  //   final directory = await getApplicationDocumentsDirectory();
+  //   final path = "${directory.path}/orders_${DateFormat('yyyyMMdd_HHmmss').format(DateTime.now())}.csv";
+  //   final file = File(path);
+  //   await file.writeAsString(csvData);
 
-    await FileSaver.instance.saveFile(
-      name: "orders_${DateFormat('yyyyMMdd_HHmmss').format(DateTime.now())}",
-      bytes: await file.readAsBytes(),
-      mimeType: MimeType.csv,
+  //   await FileSaver.instance.saveFile(
+  //     name: "orders_${DateFormat('yyyyMMdd_HHmmss').format(DateTime.now())}",
+  //     bytes: await file.readAsBytes(),
+  //     mimeType: MimeType.csv,
  
-    );
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Orders exported to CSV: $path')),
-      );
-    }
-  }
+  //   );
+  //   if (mounted) {
+  //     ScaffoldMessenger.of(context).showSnackBar(
+  //       SnackBar(content: Text('Orders exported to CSV: $path')),
+  //     );
+  //   }
+  // }
 
   void _exportExcel() async {
     if (!await _requestStoragePermission()) {
@@ -410,30 +414,67 @@ void initState() {
                   padding: const EdgeInsets.symmetric(horizontal: 10.0, vertical: 8),
                   child: LayoutBuilder(
                     builder: (context, constraints) {
-                      return Wrap(
+                      return 
+                      Wrap(
                         spacing: 12,
                         runSpacing: 8,
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
-                          ElevatedButton.icon(
-                            icon: const Icon(Icons.date_range),
-                            label: Text(
-                              _startDate != null
-                                  ? DateFormat('dd/MM/yyyy').format(_startDate!)
-                                  : "Start Date",
-                            ),
-                            onPressed: _pickStartDate,
-                          ),
-                          ElevatedButton.icon(
-                            icon: const Icon(Icons.date_range),
-                            label: Text(
-                              _endDate != null
-                                  ? DateFormat('dd/MM/yyyy').format(_endDate!)
-                                  : "End Date",
-                            ),
-                            onPressed: _pickEndDate,
-                          ),
-                          if (_startDate != null || _endDate != null)
+ElevatedButton.icon(
+      style: ElevatedButton.styleFrom(
+        backgroundColor: Color.fromARGB(255, 59, 154, 236),   // deep blue background
+        foregroundColor: Colors.white,        // icon and text: white
+        shadowColor: Color(0xFF74B3CE),       // soft blue shadow
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),      // softer corners
+          side: BorderSide(
+            color: Color(0xFFFCA311), // accent yellow border
+            width: 0.5,
+          ),
+        ),
+        elevation: 4,
+      ),
+      icon: const Icon(Icons.calendar_today, size: 20),
+      label: Text(
+        _startDate != null
+          ? DateFormat('dd/MM/yyyy').format(_startDate!)
+          : "Start Date",
+        style: const TextStyle(
+          fontSize: 15,
+          fontWeight: FontWeight.w500,
+        ),
+      ),
+      onPressed: _pickStartDate,
+    ),
+    const SizedBox(width: 0),
+    ElevatedButton.icon(
+      style: ElevatedButton.styleFrom(
+        backgroundColor: Color.fromARGB(255, 59, 154, 236),
+        foregroundColor: Colors.white,
+        shadowColor: Color(0xFF74B3CE),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: BorderSide(
+            color: Color(0xFFFCA311),
+            width: 0.5,
+          ),
+        ),
+        elevation: 4,
+      ),
+      icon: const Icon(Icons.calendar_today, size: 20),
+      label: Text(
+        _endDate != null
+          ? DateFormat('dd/MM/yyyy').format(_endDate!)
+          : "End Date",
+        style: const TextStyle(
+          fontSize: 15,
+          fontWeight: FontWeight.w500,
+        ),
+      ),
+      onPressed: _pickEndDate,
+    ),                          if (_startDate != null || _endDate != null)
                             TextButton(
                               onPressed: () {
                                 setState(() {
@@ -444,16 +485,44 @@ void initState() {
                               },
                               child: const Text('Clear Dates'),
                             ),
-                          ElevatedButton.icon(
-                            icon: const Icon(Icons.file_download),
-                            label: const Text("Export CSV"),
-                            onPressed: _exportCSV,
-                          ),
-                          ElevatedButton.icon(
-                            icon: const Icon(Icons.file_download),
-                            label: const Text("Export Excel"),
-                            onPressed: _exportExcel,
-                          ),
+                          // ElevatedButton.icon(
+                          //   icon: const Icon(Icons.file_download),
+                          //   label: const Text("Export CSV"),
+                          //   onPressed: _exportCSV,
+                          // ),
+
+                             ElevatedButton.icon(
+          style: ElevatedButton.styleFrom(
+            padding: const EdgeInsets.symmetric(vertical: 14,horizontal: 10),
+            backgroundColor: const Color.fromARGB(255, 5, 170, 14), // Excel-style color
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+            ),
+          ),
+          icon: const Icon(Icons.file_download, color: Colors.white),
+          label: const Text(
+            "Export Excel",
+            style: TextStyle(color: Colors.white, fontWeight: FontWeight.w500),
+          ),
+          onPressed: _exportExcel,
+        ),
+                ElevatedButton.icon(
+          style: ElevatedButton.styleFrom(
+            padding: const EdgeInsets.symmetric(vertical: 14,horizontal: 10),
+            backgroundColor: const Color.fromARGB(255, 209, 6, 2), // PDF-style color
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+            ),
+          ),
+          icon: const Icon(Icons.picture_as_pdf, color: Colors.white),
+          label: const Text(
+            "Export PDF",
+            style: TextStyle(color: Colors.white, fontWeight: FontWeight.w500),
+          ),
+          onPressed: _exportPdf,
+        ),
+
+
                         ],
                       );
                     },

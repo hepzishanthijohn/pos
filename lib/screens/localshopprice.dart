@@ -332,14 +332,14 @@ Future<void> _syncLocalPricesToServer() async {
           aValue = a['list_price']?.toDouble() ?? 0.0;
           bValue = b['list_price']?.toDouble() ?? 0.0;
           break;
-        case 5: // GST (Tax) - sorting by concatenated tax names
-          aValue = (a['taxes_id'] is List)
-              ? (a['taxes_id'] as List).map((tax) => tax is Map && tax['name'] != null ? tax['name'] as String : '').join(', ')
-              : '';
-          bValue = (b['taxes_id'] is List)
-              ? (b['taxes_id'] as List).map((tax) => tax is Map && tax['name'] != null ? tax['name'] as String : '').join(', ')
-              : '';
-          break;
+      case 5: // Price Difference
+        final aLocal = (a['local_shop_price'] ?? a['list_price'] ?? 0.0).toDouble();
+        final aOriginal = (a['list_price'] ?? 0.0).toDouble();
+        final bLocal = (b['local_shop_price'] ?? b['list_price'] ?? 0.0).toDouble();
+        final bOriginal = (b['list_price'] ?? 0.0).toDouble();
+        aValue = aLocal - aOriginal;
+        bValue = bLocal - bOriginal;
+        break;
         case 6: // Stock
           aValue = a['qty_available']?.toInt() ?? 0;
           bValue = b['qty_available']?.toInt() ?? 0;
@@ -645,17 +645,18 @@ IconButton(
       DataCell(Text(code)),
       DataCell(Text('₹${originalPrice.toStringAsFixed(2)}')),
       DataCell(Text('₹${localShopPrice.toStringAsFixed(2)}')), // Corrected to use localShopPrice
-    DataCell(
+   DataCell(
   difference != 0 && localShopPrice != 0
       ? Text(
-          '+ ₹${difference.abs().toStringAsFixed(2)}',
+          '${difference > 0 ? '+' : '-'} ₹${difference.abs().toStringAsFixed(2)}',
           style: TextStyle(
             color: difference > 0 ? Colors.green : Colors.red,
             fontWeight: FontWeight.bold,
           ),
         )
-      : const Text('0.00'), // Empty if no difference or localShopPrice is zero
+      : const Text('0.00'),
 ),
+
 DataCell(
   IconButton(
     icon: const Icon(Icons.edit, color: Colors.blue),
