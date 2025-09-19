@@ -1,12 +1,19 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:hive/hive.dart';
+import 'package:http/http.dart' as http;
 import 'package:intl/intl.dart';
 import 'package:rcspos/components/snackbar_helper.dart';
 import 'package:rcspos/localdb/orders_sqlite_helper.dart';
 import 'package:rcspos/localdb/posconfigsqlitehelper.dart';
 import 'package:rcspos/localdb/product_sqlite_helper.dart';
 import 'package:rcspos/localdb/HeldOrderSQLiteHelper.dart';
+import 'package:rcspos/localdb/purchaseDbHelper.dart';
+import 'package:rcspos/localdb/customersqlitehelper.dart';
+import 'package:rcspos/models/customer_model.dart';
 import 'package:rcspos/screens/home.dart';
 import 'package:rcspos/screens/invoicepage.dart';
 import 'package:rcspos/screens/payment_option_tile.dart';
@@ -14,6 +21,7 @@ import 'package:rcspos/screens/holdlistpage.dart';
 import 'package:rcspos/services/payment_service.dart';
 import 'package:rcspos/utils/razorpay_web_launcher.dart';
 import 'package:rcspos/screens/cartpage.dart' as cartpage;
+import 'package:rcspos/utils/urls.dart';
 
 class PaymentPage extends StatefulWidget {
   final int productId;
@@ -154,26 +162,44 @@ class _PaymentPageState extends State<PaymentPage> {
       // Preload customer info
       currentCustomerName = held['customer_name'] as String?;
       currentCustomerPhone = held['customer_phone'] as String?;
-      // Preload amounts
+
+      // Fix: If customerName or customerPhone is null or empty, try to get from heldOrder customer object
+      if ((currentCustomerName == null || currentCustomerName!.isEmpty || currentCustomerName == 'Guest') && held['customer'] != null) {
+        final customer = held['customer'];
+        if (customer is Map<String, dynamic>) {
+          currentCustomerName = customer['name'] as String? ?? currentCustomerName;
+          currentCustomerPhone = customer['phone'] as String? ?? currentCustomerPhone;
+        }
+      }
+
+      // Preload amounts with fallback calculation if zero
       currentSubtotal = (held['subtotal'] as num?)?.toDouble() ?? 0.0;
+      if (currentSubtotal == 0.0 && currentCart.isNotEmpty) {
+        currentSubtotal = currentCart.fold(0.0, (sum, item) => sum + ((item['list_price'] ?? 0) * (item['quantity'] ?? 0)));
+      }
       currentTotalGst = (held['total_gst'] as num?)?.toDouble();
+      if ((currentTotalGst ?? 0.0) == 0.0 && currentSubtotal > 0) {
+        currentTotalGst = currentSubtotal * 0.15; // Assuming 15% GST if not provided
+      }
       currentTotalAmount = (held['total_amount'] as num?)?.toDouble() ?? 0.0;
+      if (currentTotalAmount == 0.0 && currentSubtotal > 0 && currentTotalGst != null) {
+        currentTotalAmount = currentSubtotal + currentTotalGst!;
+      }
       currentSgstAmount = (held['sgst_amount'] as num?)?.toDouble();
       currentCgstAmount = (held['cgst_amount'] as num?)?.toDouble();
       currentTotalTaxAmount = (held['total_tax_amount'] as num?)?.toDouble();
-      // Preload POS config
+      // Preload POS config - keep widget.posConfig if held doesn't have it
       if (held['pos_config'] != null && held['pos_config'] is Map<String, dynamic>) {
         currentPosConfig = Map<String, dynamic>.from(held['pos_config']);
-      } else {
-        currentPosConfig = {};
-      }
-      // Preload other fields
-      currentShopOwnerId = held['shop_owner_id'] as String?;
-      currentPosId = held['pos_id'] as int? ?? 0;
+      } // else keep currentPosConfig from widget
+      // Preload other fields - use current session values for posId and shopOwnerId to match normal order behavior
+      // For customerId, use held order's if available, else current session's
+      currentShopOwnerId = widget.shopOwnerId;
+      currentPosId = widget.posId;
       currentShopCode = held['shop_code'] as String? ?? '';
       currentShopSessionId = held['shop_session_id'] as String? ?? '';
       currentSessionState = held['session_state'] as bool? ?? false;
-      currentCustomerId = held['customer_id'] as int?;
+      currentCustomerId = held['customer_id'] as int? ?? widget.customerId;
     });
   }
 
@@ -191,7 +217,10 @@ class _PaymentPageState extends State<PaymentPage> {
     super.dispose();
   }
 
-
+Future<bool> isOnline() async {
+  var connectivityResult = await Connectivity().checkConnectivity();
+  return connectivityResult != ConnectivityResult.none;
+}
   Future<int> getLastOrderNumber() async {
     final box = await Hive.openBox('order_data');
     return box.get('last_order_number', defaultValue: 0) as int;
@@ -257,138 +286,494 @@ class _PaymentPageState extends State<PaymentPage> {
     });
   }
 
-  void _handlePayment() async {
-    await OrderSQLiteHelper().init();
+
+Future<Map<int, List<String>>> fetchProductLotMap() async {
+  final box = await Hive.openBox('login');
+  final rawSession = box.get('session_id');
+
+  if (rawSession == null) {
+    debugPrint('⚠️ Session not found. Sync with server aborted.');
+    return {};
+  }
+
+  final sessionId = rawSession.contains('session_id=')
+      ? rawSession
+      : 'session_id=$rawSession';
+
+  try {
+    final response = await http.get(
+      Uri.parse("$baseurl/api/stock.lot?query={product_id,name}"),
+      headers: {
+        HttpHeaders.cookieHeader: sessionId,
+        HttpHeaders.contentTypeHeader: 'application/json',
+      },
+    ).timeout(const Duration(seconds: 15));
+
+    if (response.statusCode == 200) {
+      final data = json.decode(response.body);
+
+      if (data is! Map || !data.containsKey('result')) {
+        throw Exception("Invalid API response structure");
+      }
+
+      final List result = data['result'];
+      Map<int, List<String>> lotMap = {};
+
+      for (var lot in result) {
+        int? productId = lot['product_id'];
+        String? name = lot['name'];
+
+        if (productId != null && name != null) {
+          lotMap.putIfAbsent(productId, () => []);
+          if (!lotMap[productId]!.contains(name)) {
+            lotMap[productId]!.add(name);
+          }
+        }
+      }
+
+      debugPrint("✅ Lot Map fetched: $lotMap");
+      return lotMap;
+    } else {
+      throw Exception("Server returned ${response.statusCode}: ${response.reasonPhrase}");
+    }
+  } catch (e, stackTrace) {
+    debugPrint("❌ Error fetching lot numbers: $e");
+    debugPrint(stackTrace.toString());
+    return {};
+  }
+}
+
+//orders posted in the server
+Future<bool> postOrderToServer(Map<String, dynamic> order) async {
+  final subtotal = currentCart.fold(0.0, (sum, item) => sum + (item['list_price'] * item['quantity']));
+  final url = '$baseurl/web/dataset/call_kw/pos.order/create_from_ui';
+
+  try {
+    final box = await Hive.openBox('login');
+    final rawSession = box.get('session_id');
+
+    if (rawSession == null || (rawSession as String).trim().isEmpty) {
+      debugPrint("No session ID available for posting order.");
+      return false;
+    }
+
+    final sessionId = (rawSession as String).startsWith('session_id=')
+        ? rawSession
+        : 'session_id=${rawSession.toString()}';
+
+    // Get remote_id for customer if available
+    int? partnerId = currentCustomerId;
+    if (partnerId != null) {
+      final customerDb = Customersqlitehelper.instance;
+      await customerDb.init();
+      final customers = await customerDb.getAllCustomers();
+      Customer? customer;
+      try {
+        customer = customers.firstWhere((c) => c.remoteId == partnerId || c.id == partnerId);
+      } catch (e) {
+        customer = null;
+      }
+      if (customer != null && customer.remoteId != null) {
+        partnerId = customer.remoteId;
+      }
+    }
+
+    final lotNumberMap = await fetchProductLotMap();
     final orderId = await generateNextOrderId();
     final sequenceNumber = getOrderSequenceNumber(orderId);
-    double paidAmountCombined = cashAmount + bankAmount + cardAmount + customerAccountAmount;
 
-    final config = await posConfigSQLiteHelper.instance.getConfigById(widget.posId);
-    final sessionId = config?['session_id'] ?? '';
+    final odooOrder = {
+      "jsonrpc": "2.0",
+      "method": "call",
+      "params": {
+        "model": "pos.order",
+        "method": "create_from_ui",
+        "args": [
+          [
+            {
+              "to_invoice": true,
+              "create_picking": true,
+              "data": {
+                "name": orderId,
+                "uid": "abc123xyz",
+                "amount_total": double.parse((subtotal + (currentTotalGst ?? 0)).toStringAsFixed(2)),
+                "amount_tax": double.parse((currentTotalGst ?? 0).toStringAsFixed(2)),
+                "amount_paid": double.parse((subtotal + (currentTotalGst ?? 0)).toStringAsFixed(2)),
+                "amount_return": 0.0,
+                "sequence_number": sequenceNumber,
+                "date_order": DateFormat('yyyy-MM-dd HH:mm:ss').format(DateTime.now()),
+                "statement_ids": [
+                  [0, 0, {
+                    "journal_id": (selectedPaymentOption?['journal_id'] is int)
+                        ? selectedPaymentOption!['journal_id'] as int
+                        : 0,
+                    "amount": double.parse((subtotal + (currentTotalGst ?? 0)).toStringAsFixed(2)),
+                    "payment_method_id": (selectedPaymentOption?['id'] is int)
+                        ? selectedPaymentOption!['id'] as int
+                        : 0,
+                    "name": DateFormat('yyyy-MM-dd HH:mm:ss').format(DateTime.now()),
+                  }]
+                ],
+                "partner_id": partnerId ?? 0,
+                "pos_shop_id": currentPosId,
+                "pricelist_id": 1,
+                "user_id": currentShopOwnerId,
+                "company_id": 1,
+                "fiscal_position_id": null,
+                "location_id": 8,
+                "picking_type_id": 11,
+                "lines": order['items']?.map((item) {
+                  List<String>? lots = lotNumberMap[item['product_id']];
+                  String? selectedLot;
+                  if (lots != null && lots.isNotEmpty) {
+                    selectedLot = lots.first;
+                  }
+                  return [
+                    0,
+                    0,
+                    {
+                      "product_id": item['product_id'],
+                      "full_product_name": item['product_name'] ?? "Product",
+                      "qty": item['quantity']?.toDouble() ?? 1,
+                      "price_unit": item['unit_price']?.toDouble() ?? 0.0,
+                      "discount": 0,
+                      "price_subtotal": item['item_total']?.toDouble() ?? 0.0,
+                      "price_subtotal_incl": item['item_total']?.toDouble() ?? 0.0,
+                      "pack_lot_ids": (selectedLot != null && selectedLot.isNotEmpty)
+                          ? [[0, 0, {"lot_name": selectedLot}]]
+                          : []
+                    }
+                  ];
+                }).toList() ?? []
+              }
+            }
+          ]
+        ],
+        "kwargs": {
+          "context": {
+            "confirm_order": true,
+            "allow_stock_update": true,
+            "disable_cancel_done": true
+          }
+        }
+      },
+      "id": 1
+    };
 
-    await OrderSQLiteHelper().insertOrderFromFields(
-      orderId: orderId,
-      total: widget.totalAmount - (widget.totalGst ?? 0.0),
-      tax: widget.totalGst ?? 0.0,
-      customerName: widget.customerName ?? 'Guest',
-      customerPhone: widget.customerPhone ?? '',
-      paymentMethod: _getSelectedPaymentMethod(),
-      paidAmount: paidAmountCombined,
-      changeAmount: returnAmount > 0 ? returnAmount : 0.0,
-      discount: 0.0,
-      date: DateTime.now().toIso8601String(),
-      sessionId: sessionId,
+    print('Odoo Order Payload: ${jsonEncode(odooOrder)}');
+
+    final response = await http.post(
+      Uri.parse(url),
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+        HttpHeaders.cookieHeader: sessionId,
+      },
+      body: jsonEncode(odooOrder),
     );
 
-    // Reduce stock locally after order placement
-    final productHelper = ProductSQLiteHelper();
-    await productHelper.init();
-    for (var item in widget.cart) {
-      final productId = item['id'] as int;
-      final quantity = (item['quantity'] as num).toDouble();
-      await productHelper.reduceStock(productId, quantity);
+    if (response.statusCode == 200) {
+      final responseData = jsonDecode(response.body);
+      if (responseData['result'] != null) {
+        print('✅ Order posted successfully: ${response.body}');
+        return true;
+      } else if (responseData['error'] != null) {
+        print('❌ Odoo Error: ${responseData['error']}');
+        return false;
+      }
+      return true;
+    } else {
+      print('❌ HTTP Error ${response.statusCode}: ${response.body}');
+      return false;
     }
-    productHelper.close();
+  } catch (e) {
+    print('❌ Exception posting order: $e');
+    return false;
+  }
+}
 
-    // Delete held order if payment was for a held order
-    if (holdId != null) {
+
+//orders stored in the local
+  Future<void> storeOrderLocally(Map<String, dynamic> order, {bool synced = false}) async {
+    final db = PurchaseDBHelper();
+
+    // Fix: If customer_name is 'Guest' or empty, try to get from nested customer object
+    String customerName = order['customer_name'] ?? '';
+    String customerPhone = order['customer_phone'] ?? '';
+    if ((customerName.isEmpty || customerName == 'Guest') && order['customer'] != null) {
+      final customer = order['customer'];
+      if (customer is Map<String, dynamic>) {
+        customerName = customer['name'] ?? customerName;
+        customerPhone = customer['phone'] ?? customerPhone;
+      }
+    }
+
+    final purchaseData = {
+      'purchase_id': 'PUR-${DateTime.now().millisecondsSinceEpoch}',
+      'purchase_date': DateFormat('yyyy-MM-dd HH:mm:ss').format(DateTime.now()),
+      'order_id': order['order_id'] as String,
+      'supplier_name': customerName,
+      'supplier_phone': customerPhone,
+      'total_amount': (order['total'] as num?)?.toDouble() ?? 0.0,
+      'total_items_qty': order['items']?.length ?? 0,
+      'sgst_amount': (order['sgst_amount'] as num?)?.toDouble() ?? 0.0,
+      'cgst_amount': (order['cgst_amount'] as num?)?.toDouble() ?? 0.0,
+      'total_tax_amount': (order['total_tax_amount'] as num?)?.toDouble() ?? 0.0,
+      'status': synced ? 'synced' : 'pending',
+      'pos_config_name': order['pos_config_name'] ?? '',
+      'pos_config_address': order['pos_config_address'] ?? '',
+      'pos_config_phone': order['pos_config_phone'] ?? '',
+      'recorded_by': order['recorded_by'] ?? '',
+      'payment_method': order['payment_method'] ?? 'Cash',
+      'discount_amount': (order['discount_amount'] as num?)?.toDouble() ?? 0.0,
+      'notes': 'Order completed via POS',
+    };
+
+    final items = (order['items'] as List<dynamic>?)?.map((item) => {
+      'product_id': item['product_id'] as int?,
+      'product_name': item['product_name'],
+      'quantity': item['quantity'] as int,
+      'price_per_unit': (item['unit_price'] as num?)?.toDouble() ?? 0.0,
+      'item_total': (item['item_total'] as num?)?.toDouble() ?? 0.0,
+    }).toList() ?? [];
+
+    await db.insertPurchase(purchaseData, items);
+  }
+
+
+void _handlePayment() async {
+  await OrderSQLiteHelper().init();
+  final orderId = await generateNextOrderId();
+  final sequenceNumber = getOrderSequenceNumber(orderId);
+  double paidAmountCombined = cashAmount + bankAmount + cardAmount + customerAccountAmount;
+
+  final config = await posConfigSQLiteHelper.instance.getConfigById(currentPosId);
+  final sessionId = config?['session_id'] ?? '';
+
+  // Fetch customer details if customerId is set
+  if (currentCustomerId != null) {
+    final customerDb = Customersqlitehelper.instance;
+    await customerDb.init();
+    final customers = await customerDb.getAllCustomers();
+    Customer? customer;
+    try {
+      customer = customers.firstWhere((c) => c.remoteId == currentCustomerId || c.id == currentCustomerId);
+    } catch (e) {
+      customer = null;
+    }
+    if (customer != null) {
+      currentCustomerName = customer.name;
+      currentCustomerPhone = customer.phone;
+    }
+  }
+
+  // Calculate amounts
+  final subtotal = currentCart.fold(0.0, (sum, item) => sum + (item['list_price'] * item['quantity']));
+  final sgstRate = 0.05;
+  final cgstRate = 0.05;
+  final sgstAmount = subtotal * sgstRate;
+  final cgstAmount = subtotal * cgstRate;
+  final totalTaxAmount = sgstAmount + cgstAmount;
+  final total = subtotal + totalTaxAmount;
+
+  // Create order data for server and local storage
+  final orderData = {
+    "order_id": orderId,
+    "customer_name": currentCustomerName ?? 'Guest',
+    "customer_phone": currentCustomerPhone ?? '',
+    "total": total,
+    "sgst_amount": sgstAmount,
+    "cgst_amount": cgstAmount,
+    "total_tax_amount": totalTaxAmount,
+    "payment_method": _getSelectedPaymentMethod(),
+    "paid_cash": cashAmount,
+    "paid_card": cardAmount,
+    "paid_bank": bankAmount,
+    "items": currentCart.map((item) => {
+      "product_id": item["id"],
+      "product_name": item["display_name"],
+      "quantity": item["quantity"],
+      "unit_price": item["list_price"],
+      "item_total": (item["list_price"] ?? 0.0) * (item["quantity"] ?? 0),
+    }).toList(),
+    "pos_config_name": currentPosConfig['name'] ?? '',
+    "pos_config_address": currentPosConfig['shop_addrs'] ?? '',
+    "pos_config_phone": currentPosConfig['shop_phone_no'] ?? '',
+    "recorded_by": currentShopOwnerId ?? 'Unknown'
+  };
+
+  print("Payment Method: ${_getSelectedPaymentMethod()}");
+  print("Cash Paid: $cashAmount");
+  print("Bank Paid: $bankAmount");
+  print("Card Paid: $cardAmount");
+  print("Customer Account Paid: $customerAccountAmount");
+
+  // Check online status and post to server
+  final online = await isOnline();
+  bool posted = false;
+  if (online) {
+    posted = await postOrderToServer(orderData);
+  }
+
+  // Store locally regardless of online status
+  await storeOrderLocally(orderData, synced: posted);
+  
+  const JsonEncoder encoder = JsonEncoder.withIndent('  ');
+  print(encoder.convert(orderData));
+
+  // Delete held order if this was a held order payment
+  if (posted && holdId != null) {
+    try {
       final heldOrderHelper = HeldOrderSQLiteHelper.instance;
       await heldOrderHelper.init();
-      heldOrderHelper.deleteHeldOrder(holdId!);
+      await heldOrderHelper.deleteHeldOrder(holdId!);
+      print("Held order $holdId deleted after order placement.");
+    } catch (e) {
+      print("Error deleting held order $holdId: $e");
     }
+  }
 
-    
+  // Insert order into local orders table
+  await OrderSQLiteHelper().insertOrderFromFields(
+    orderId: orderId,
+    total: currentTotalAmount - (currentTotalGst ?? 0.0),
+    tax: currentTotalGst ?? 0.0,
+    customerName: currentCustomerName ?? 'Guest',
+    customerPhone: currentCustomerPhone ?? '',
+    paymentMethod: _getSelectedPaymentMethod(),
+    paidAmount: paidAmountCombined,
+    changeAmount: returnAmount > 0 ? returnAmount : 0.0,
+    discount: 0.0,
+    date: DateTime.now().toIso8601String(),
+    sessionId: sessionId,
+  );
 
-    await showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (BuildContext dialogContext) {
-        return AlertDialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-          contentPadding: const EdgeInsets.all(24),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Image.asset(
-                'assets/paymentsuccesslogo.gif',
-                width: 120,
-                height: 120,
-                fit: BoxFit.contain,
-              ),
-              const SizedBox(height: 16),
-              const Text(
-                'Payment Successful!',
-                style: TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.bold,
-                  color: Color.fromARGB(255, 0, 150, 12),
-                ),
-              ),
-              const SizedBox(height: 8),
-              const Text(
-                'Your payment has been successfully completed.',
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 14),
-              ),
-            ],
-          ),
-          actionsAlignment: MainAxisAlignment.center,
-          actions: [
-            ElevatedButton.icon(
-              onPressed: () {
-                Navigator.of(dialogContext).pop();
-              },
-              icon: const Icon(Icons.check_circle_outline),
-              label: const Text('OK'),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.teal,
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
+  // Notify listeners or refresh UI after inserting order
+  if (mounted) {
+    setState(() {
+      // Trigger UI refresh if needed
+    });
+  }
+
+  // Reduce stock locally after order placement
+  final productHelper = ProductSQLiteHelper();
+  await productHelper.init();
+  for (var item in currentCart) {
+    final productId = item['id'] as int;
+    final quantity = (item['quantity'] as num).toDouble();
+    await productHelper.reduceStock(productId, quantity);
+  }
+  productHelper.close();
+
+  // Delete held order if payment was for a held order
+  if (holdId != null) {
+    final heldOrderHelper = HeldOrderSQLiteHelper.instance;
+    await heldOrderHelper.init();
+    heldOrderHelper.deleteHeldOrder(holdId!);
+  }
+
+  // Show success message
+  ScaffoldMessenger.of(context).showSnackBar(
+    SnackBar(
+      content: Text(
+        posted
+            ? "✅ Order posted to server and saved locally"
+            : "📴 Offline: Order saved locally",
+      ),
+    ),
+  );
+
+  await showDialog(
+    context: context,
+    barrierDismissible: false,
+    builder: (BuildContext dialogContext) {
+      return AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        contentPadding: const EdgeInsets.all(24),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Image.asset(
+              'assets/paymentsuccesslogo.gif',
+              width: 120,
+              height: 120,
+              fit: BoxFit.contain,
+            ),
+            const SizedBox(height: 16),
+            const Text(
+              'Payment Successful!',
+              style: TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.bold,
+                color: Color.fromARGB(255, 0, 150, 12),
               ),
             ),
+            const SizedBox(height: 8),
+            const Text(
+              'Your order has been successfully posted to server and saved locally.',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 14),
+            ),
           ],
-        );
-      },
-    );
-    
-    Navigator.of(context).pushReplacement(
-      MaterialPageRoute(
-        builder: (context) => InvoicePage(
-          total: widget.totalAmount,
-          totalTaxAmount: widget.totalTaxAmount ?? 0.0,
-          shopSessionId: widget.shopSessionId,
-          productId: widget.productId,
-          shopOwnerId: widget.shopOwnerId,
-          posId: widget.posId,
-          sessionState: widget.sessionState,
-          orderId: orderId,
-          sequenceNumber: sequenceNumber,
-          totalGst: widget.totalGst ?? 0.0,
-          paymentOptionId: (selectedPaymentOption?['id'] is int)
-            ? selectedPaymentOption!['id'] as int
-            : 0,
-          journalId: (selectedPaymentOption?['journal_id'] is int)
-            ? selectedPaymentOption!['journal_id'] as int
-            : 0,
-          customerId: widget.customerId ?? 0,
-          customerName: widget.customerName ?? 'Guest',
-          customerPhone: widget.customerPhone ?? '',
-          paymentMode: _getSelectedPaymentMethod(),
-          paidCash: cashAmount,
-          paidBank: bankAmount,
-          paidCard: cardAmount,
-          paidCustomerAccount: customerAccountAmount,
-          cart: widget.cart,
-          posConfig: widget.posConfig,
-          sgstAmount: widget.sgstAmount ?? 0.0,
-          cgstAmount: widget.cgstAmount ?? 0.0,
-          holdId: holdId,
         ),
-      ),
-    );
-  }
+        actionsAlignment: MainAxisAlignment.center,
+        actions: [
+          ElevatedButton.icon(
+            onPressed: () {
+              Navigator.of(dialogContext).pop();
+              // Navigate to InvoicePage
+              Navigator.of(context).pushReplacement(
+                MaterialPageRoute(
+                  builder: (context) => InvoicePage(
+                    total: currentTotalAmount,
+                    totalTaxAmount: currentTotalTaxAmount ?? 0.0,
+                    shopSessionId: currentShopSessionId,
+                    productId: widget.productId,
+                    shopOwnerId: currentShopOwnerId,
+                    posId: currentPosId,
+                    sessionState: currentSessionState,
+                    orderId: orderId,
+                    sequenceNumber: sequenceNumber,
+                    totalGst: currentTotalGst ?? 0.0,
+                    paymentOptionId: (selectedPaymentOption?['id'] is int)
+                        ? selectedPaymentOption!['id'] as int
+                        : 0,
+                    journalId: (selectedPaymentOption?['journal_id'] is int)
+                        ? selectedPaymentOption!['journal_id'] as int
+                        : 0,
+                    customerId: currentCustomerId ?? 0,
+                    customerName: currentCustomerName ?? 'Guest',
+                    customerPhone: currentCustomerPhone ?? '',
+                    paymentMode: _getSelectedPaymentMethod(),
+                    paidCash: cashAmount,
+                    paidBank: bankAmount,
+                    paidCard: cardAmount,
+                    paidCustomerAccount: customerAccountAmount,
+                    cart: currentCart,
+                    posConfig: currentPosConfig,
+                    sgstAmount: sgstAmount,
+                    cgstAmount: cgstAmount,
+                    holdId: holdId,
+                  ),
+                ),
+              );
+            },
+            icon: const Icon(Icons.receipt_long),
+            label: const Text('View Invoice'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.teal,
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+            ),
+          ),
+        ],
+      );
+    },
+  );
+}
+
 void _onHoldPressed() async {
  if (currentCart == null || currentCart.isEmpty) {
   showCustomSnackBar(
@@ -416,18 +801,7 @@ void _onHoldPressed() async {
     customerId: currentCustomerId,
     customerName: currentCustomerName ?? 'Guest',
     customerPhone: currentCustomerPhone ?? '',
-    subtotal: currentSubtotal,
-    totalGst: currentTotalGst ?? 0.0,
     totalAmount: currentTotalAmount,
-    sgstAmount: currentSgstAmount ?? 0.0,
-    cgstAmount: currentCgstAmount ?? 0.0,
-    totalTaxAmount: currentTotalTaxAmount ?? 0.0,
-    shopOwnerId: currentShopOwnerId,
-    posId: currentPosId,
-    shopCode: currentShopCode,
-    shopSessionId: currentShopSessionId,
-    sessionState: currentSessionState,
-    posConfig: currentPosConfig,
     cart: currentCart,
   );
 

@@ -301,33 +301,49 @@ Future<void> _initializeDatabase() async {
 
   }
 
-  void _startPaymentProcessForSelectedCustomers() {
-    if (_selectedCustomerIds.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please select at least one customer to process payment.', style: TextStyle(fontFamily: 'Arial'))),
-      );
-      return;
-    }
-
-    final List<Customer> customersToProcess = customers
-        .where((customer) => _selectedCustomerIds.contains(customer.id))
-        .toList();
-
-    // debugPrint('Initiating payment process for customer IDs: ${_selectedCustomerIds.toList()}');
-
-    if (customersToProcess.isNotEmpty) {
-      // Assuming you want to return the first selected customer's data to the previous screen
-      Navigator.pop(context, {
-        'id': customersToProcess.first.id,
-        'name': customersToProcess.first.name,
-        'phone': customersToProcess.first.phone,  // Ensure phone is returned, not email
-      });
-    } else {
-       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('No selected customer found.', style: TextStyle(fontFamily: 'Arial'))),
-      );
-    }
+void _startPaymentProcessForSelectedCustomers() {
+  if (_selectedCustomerIds.isEmpty) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Please select at least one customer to process payment.', style: TextStyle(fontFamily: 'Arial'))),
+    );
+    return;
   }
+
+  final List<Customer> customersToProcess = customers
+      .where((customer) => _selectedCustomerIds.contains(customer.id))
+      .toList();
+
+  if (customersToProcess.isEmpty) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('No selected customer found.', style: TextStyle(fontFamily: 'Arial'))),
+    );
+    return;
+  }
+
+  final selected = customersToProcess.first;
+
+  // 👇 Print both IDs and details
+  debugPrint("✅ Selected Customer (Local ID: ${selected.id}, Remote ID: ${selected.remoteId})");
+  debugPrint("   Name : ${selected.name}");
+  debugPrint("   Phone: ${selected.phone}");
+  // debugPrint("   Email: ${selected.email}");
+
+  if (selected.remoteId == null) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('This customer is not synced with the server yet.'),
+        backgroundColor: Colors.red,
+      ),
+    );
+    return;
+  }
+
+  Navigator.pop(context, {
+    'id': selected.remoteId,   // ✅ return remoteId
+    'name': selected.name,
+    'phone': selected.phone,
+  });
+}
 
   @override
   Widget build(BuildContext context) {

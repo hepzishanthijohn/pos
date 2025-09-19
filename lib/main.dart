@@ -58,6 +58,8 @@ final heldOrderHelper = HeldOrderSQLiteHelper.instance;
 await heldOrderHelper.init(); // Ensure DB initialized
 print('Held Orders DB path: ${heldOrderHelper.dbPath ?? "Not available"}');
 
+// heldOrderHelper.clearAllHeldOrders();
+
 // final purchaseDb = PurchaseDBHelper();
 // await purchaseDb.deleteAllPurchases();
 

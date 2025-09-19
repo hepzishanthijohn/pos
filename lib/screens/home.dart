@@ -9,6 +9,8 @@ import 'package:hive/hive.dart';
 import 'package:http/http.dart' as http;
 import 'package:rcspos/localdb/product_sqlite_helper.dart';
 import 'package:rcspos/localdb/HeldOrderSQLiteHelper.dart';
+import 'package:rcspos/localdb/customersqlitehelper.dart';
+import 'package:rcspos/models/customer_model.dart';
 import 'package:rcspos/services/order_sync_service.dart';
 import 'package:rcspos/models/loyalityoffer.dart';
 import 'package:rcspos/screens/cartpage.dart';
@@ -72,6 +74,7 @@ double _discountPercent = 0.0;
   final Set<int> addedProductIds = {};
   final List<Map<String, dynamic>> cart = [];
   Map<String, dynamic>? selectedCustomer;
+  Map<String, dynamic>? _currentCustomer;
 bool _isDiscountApplied = false;
 
   // Add a unique key to force complete refresh when navigating back
@@ -328,6 +331,23 @@ void handleAddToCart(Map<String, dynamic> product) {
     }
     final totalAmount = subtotal + totalGst;
 
+    // Get remote_id for customer if available
+    int? customerIdToSave = selectedCustomer?['id'];
+    if (customerIdToSave != null) {
+      final customerDb = Customersqlitehelper.instance;
+      await customerDb.init();
+      final customers = await customerDb.getAllCustomers();
+      Customer? customer;
+      try {
+        customer = customers.firstWhere((c) => c.id == customerIdToSave);
+      } catch (e) {
+        customer = null;
+      }
+      if (customer != null && customer.remoteId != null) {
+        customerIdToSave = customer.remoteId;
+      }
+    }
+
     // Save current order details to local storage (HeldOrderSQLiteHelper)
     final heldOrderHelper = HeldOrderSQLiteHelper.instance;
     await heldOrderHelper.init();
@@ -336,21 +356,10 @@ void handleAddToCart(Map<String, dynamic> product) {
 
     await heldOrderHelper.saveHeldOrder(
       holdId: holdId,
-      customerId: selectedCustomer?['id'],
+      customerId: customerIdToSave,
       customerName: selectedCustomer?['name'] ?? 'Guest',
       customerPhone: selectedCustomer?['phone'] ?? '',
-      subtotal: subtotal,
-      totalGst: totalGst,
       totalAmount: totalAmount,
-      sgstAmount: totalGst / 2, // Assuming equal split
-      cgstAmount: totalGst / 2, // Assuming equal split
-      totalTaxAmount: totalGst,
-      shopOwnerId: widget.shopOwnerId,
-      posId: widget.posId ?? 0,
-      shopCode: widget.shopCode ?? '',
-      shopSessionId: widget.shopSessionId ?? '',
-      sessionState: widget.sessionState ?? false,
-      posConfig: widget.posConfig ?? {},
       cart: cart,
     );
 
@@ -471,12 +480,27 @@ void handleAddToCart(Map<String, dynamic> product) {
         cart.addAll(adjustedCart);
         addedProductIds.addAll(adjustedCart.map((item) => item['id'] as int));
 
-        // Load customer from held order
-        selectedCustomer = {
-          'id': selectedOrder['customer_id'],
-          'name': selectedOrder['customer_name'] ?? 'Guest',
-          'phone': selectedOrder['customer_phone'] ?? '',
-        };
+        // Load customer from held order with fallback to nested customer object
+        if (selectedOrder['customer_name'] != null && selectedOrder['customer_name'].toString().isNotEmpty && selectedOrder['customer_name'] != 'Guest') {
+          selectedCustomer = {
+            'id': selectedOrder['customer_id'],
+            'name': selectedOrder['customer_name'],
+            'phone': selectedOrder['customer_phone'] ?? '',
+          };
+        } else if (selectedOrder['customer'] != null && selectedOrder['customer'] is Map<String, dynamic>) {
+          final customer = selectedOrder['customer'] as Map<String, dynamic>;
+          selectedCustomer = {
+            'id': customer['id'],
+            'name': customer['name'] ?? 'Guest',
+            'phone': customer['phone'] ?? '',
+          };
+        } else {
+          selectedCustomer = {
+            'id': selectedOrder['customer_id'],
+            'name': 'Guest',
+            'phone': '',
+          };
+        }
 
         // Store the hold ID for later use
         _currentHoldId = selectedOrder['hold_id'];

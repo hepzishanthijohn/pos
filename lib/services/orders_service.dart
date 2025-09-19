@@ -7,6 +7,8 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:hive/hive.dart';
 import 'package:intl/intl.dart';
 import '../localdb/purchaseDbHelper.dart';
+import '../localdb/customersqlitehelper.dart';
+import '../models/customer_model.dart';
 import '../utils/urls.dart';
 
 class OrderService {
@@ -86,6 +88,24 @@ class OrderService {
   }) async {
     final sessionId = await getSessionId();
     if (sessionId == null) return false;
+
+    // Get remote_id for customer if available
+    int? partnerId = customerId;
+    if (partnerId != null) {
+      final customerDb = Customersqlitehelper.instance;
+      await customerDb.init();
+      final customers = await customerDb.getAllCustomers();
+      Customer? customer;
+      try {
+        customer = customers.firstWhere((c) => c.id == partnerId);
+      } catch (e) {
+        customer = null;
+      }
+      if (customer != null && customer.remoteId != null) {
+        partnerId = customer.remoteId;
+      }
+    }
+
     final lotNumberMap = await fetchProductLotMap();
     final odooOrder = {
       "jsonrpc": "2.0",
@@ -115,7 +135,7 @@ class OrderService {
                     "name": DateFormat('yyyy-MM-dd HH:mm:ss').format(DateTime.now()),
                   }]
                 ],
-                "partner_id": customerId,
+                "partner_id": partnerId,
                 "pos_shop_id": posId,
                 "pricelist_id": 1,
                 "user_id": shopOwnerId,
